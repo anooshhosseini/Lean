@@ -167,6 +167,38 @@ namespace QuantConnect.Tests.Common.Orders.TimeInForces
             Assert.IsTrue(timeInForce.IsOrderExpired(security, order));
         }
 
+        // before the open, after the close, and over a weekend
+        [TestCase("2018-04-26 07:20", "2018-04-26")]
+        [TestCase("2018-04-26 16:05", "2018-04-27")]
+        [TestCase("2018-04-27 16:05", "2018-04-30")]
+        public void OnOpenTimeInForceExpiresAfterTheDayOfTheOpen(string orderTime, string openDate)
+        {
+            var orderUtcTime = Parse.DateTime(orderTime).ConvertToUtc(TimeZones.NewYork);
+            var open = Parse.DateTime(openDate);
+
+            var security = new Equity(
+                SecurityExchangeHoursTests.CreateUsEquitySecurityExchangeHours(),
+                new SubscriptionDataConfig(typeof(TradeBar), Symbols.SPY, Resolution.Minute, TimeZones.NewYork, TimeZones.NewYork, true, true, true),
+                new Cash(Currencies.USD, 0, 1m),
+                SymbolProperties.GetDefault(Currencies.USD),
+                ErrorCurrencyConverter.Instance,
+                RegisteredSecurityDataTypesProvider.Null
+            );
+            var localTimeKeeper = new LocalTimeKeeper(orderUtcTime, TimeZones.NewYork);
+            security.SetLocalTimeKeeper(localTimeKeeper);
+            var order = new LimitOrder(Symbols.SPY, 10, 100, orderUtcTime, "", new OrderProperties { TimeInForce = TimeInForce.OnOpen });
+
+            // a daily bar with the opening price is emitted at the close or at midnight
+            foreach (var time in new[] { Parse.DateTime(orderTime), open.AddHours(9.5), open.AddHours(16), open.AddDays(1) })
+            {
+                localTimeKeeper.UpdateTime(time.ConvertToUtc(TimeZones.NewYork));
+                Assert.IsFalse(order.TimeInForce.IsOrderExpired(security, order), $"{time}");
+            }
+
+            localTimeKeeper.UpdateTime(open.AddDays(1).AddMinutes(1).ConvertToUtc(TimeZones.NewYork));
+            Assert.IsTrue(order.TimeInForce.IsOrderExpired(security, order));
+        }
+
         [Test]
         public void DayTimeInForceForexOrderBefore5PMExpiresAt5PM()
         {

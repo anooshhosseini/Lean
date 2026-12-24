@@ -38,6 +38,11 @@ namespace QuantConnect.Orders
         public static readonly TimeInForce Day = new DayTimeInForce();
 
         /// <summary>
+        /// Gets a <see cref="OnOpenTimeInForce"/> instance: a <see cref="LimitOrder"/> with it is a limit on open order
+        /// </summary>
+        public static readonly TimeInForce OnOpen = new OnOpenTimeInForce();
+
+        /// <summary>
         /// Gets a <see cref="GoodTilDateTimeInForce"/> instance
         /// </summary>
         public static Func<DateTime, TimeInForce> GoodTilDate => (DateTime expiry) => new GoodTilDateTimeInForce(expiry);

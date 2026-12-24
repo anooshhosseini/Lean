@@ -986,11 +986,12 @@ namespace QuantConnect.Algorithm
                 }
             }
 
-            if (request.OrderType == OrderType.MarketOnOpen)
+            if (request.OrderType == OrderType.MarketOnOpen || request.OrderProperties?.TimeInForce is OnOpenTimeInForce)
             {
+                var orderName = request.OrderType == OrderType.MarketOnOpen ? nameof(OrderType.MarketOnOpen) : $"{request.OrderType} {nameof(TimeInForce.OnOpen)}";
                 if (security.Exchange.Hours.IsMarketAlwaysOpen)
                 {
-                    throw new InvalidOperationException($"Market never closes for this symbol {security.Symbol}, can no submit a {nameof(OrderType.MarketOnOpen)} order.");
+                    throw new InvalidOperationException($"Market never closes for this symbol {security.Symbol}, can no submit a {orderName} order.");
                 }
 
                 if (security.Exchange.Hours.IsOpen(security.LocalTime, false))
@@ -1000,7 +1001,7 @@ namespace QuantConnect.Algorithm
                     // (e.g. when a daily market order is converted near the close, past the MarketOnClose buffer).
                     if (!IsDailyResolutionOnly(security.Symbol))
                     {
-                        return OrderResponse.Error(request, OrderResponseErrorCode.MarketOnOpenNotAllowedDuringRegularHours, $"Cannot submit a {nameof(OrderType.MarketOnOpen)} order while the market is open.");
+                        return OrderResponse.Error(request, OrderResponseErrorCode.MarketOnOpenNotAllowedDuringRegularHours, $"Cannot submit a {orderName} order while the market is open.");
                     }
                 }
             }

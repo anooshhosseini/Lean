@@ -18,6 +18,7 @@ using System;
 using System.Linq;
 using QuantConnect.Interfaces;
 using QuantConnect.Orders;
+using QuantConnect.Orders.TimeInForces;
 using QuantConnect.Securities;
 using System.Collections.Generic;
 
@@ -196,7 +197,7 @@ namespace QuantConnect.Brokerages
         }
 
         /// <summary>
-        /// Validates a <see cref="OrderType.MarketOnOpen"/> order.
+        /// Validates a <see cref="OrderType.MarketOnOpen"/> or limit on open order.
         /// </summary>
         /// <param name="security">The security associated with the order.</param>
         /// <param name="order">The order to validate.</param>
@@ -219,7 +220,7 @@ namespace QuantConnect.Brokerages
         {
             message = null;
 
-            if (order.Type != OrderType.MarketOnOpen)
+            if (order.Type != OrderType.MarketOnOpen && order.TimeInForce is not OnOpenTimeInForce)
             {
                 return true;
             }

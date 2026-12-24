@@ -67,7 +67,8 @@ namespace QuantConnect.Brokerages
         {
             typeof(GoodTilCanceledTimeInForce),
             typeof(DayTimeInForce),
-            typeof(GoodTilDateTimeInForce)
+            typeof(GoodTilDateTimeInForce),
+            typeof(OnOpenTimeInForce)
         };
 
         /// <summary>
@@ -232,6 +233,16 @@ namespace QuantConnect.Brokerages
             {
                 message = new BrokerageMessageEvent(BrokerageMessageType.Warning, "NotSupported",
                     Messages.DefaultBrokerageModel.UnsupportedTimeInForce(this, order));
+
+                return false;
+            }
+
+            // a market on open order already goes to the opening auction, whatever its time in force
+            if (order.TimeInForce is OnOpenTimeInForce && order.Type != OrderType.MarketOnOpen
+                && (order.Type != OrderType.Limit || security.Type != SecurityType.Equity))
+            {
+                message = new BrokerageMessageEvent(BrokerageMessageType.Warning, "NotSupported",
+                    Messages.InteractiveBrokersBrokerageModel.UnsupportedOnOpenOrder(order));
 
                 return false;
             }

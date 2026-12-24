@@ -1656,6 +1656,24 @@ namespace QuantConnect.Tests.Algorithm
             Assert.That(ticket, Has.Property("Status").EqualTo(OrderStatus.Invalid));
         }
 
+        [TestCase(7, OrderStatus.New)]
+        [TestCase(11, OrderStatus.Invalid)]
+        [TestCase(17, OrderStatus.New)]
+        public void LimitOnOpenOrdersAreNotAllowedDuringRegularHours(int hour, OrderStatus expectedStatus)
+        {
+            var algo = GetAlgorithm(out var msft, 1, 0);
+            Update(msft, 25);
+            algo.SetDateTime(new DateTime(2026, 12, 18, hour, 0, 0).ConvertToUtc(TimeZones.NewYork));
+
+            var ticket = algo.LimitOrder(msft.Symbol, 1, 20m, orderProperties: new OrderProperties { TimeInForce = TimeInForce.OnOpen });
+
+            Assert.AreEqual(expectedStatus, ticket.Status);
+            Assert.AreEqual(expectedStatus == OrderStatus.New ? OrderResponseErrorCode.None : OrderResponseErrorCode.MarketOnOpenNotAllowedDuringRegularHours,
+                ticket.SubmitRequest.Response.ErrorCode);
+            // a plain limit order isn't affected
+            Assert.AreEqual(OrderStatus.New, algo.LimitOrder(msft.Symbol, 1, 20m).Status);
+        }
+
         [Test]
         public void OptionOrdersAreNotAllowedDuringASplit()
         {

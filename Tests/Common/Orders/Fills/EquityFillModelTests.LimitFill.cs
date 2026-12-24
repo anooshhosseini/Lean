@@ -21,6 +21,7 @@ using QuantConnect.Data.Market;
 using QuantConnect.Indicators;
 using QuantConnect.Orders;
 using QuantConnect.Orders.Fills;
+using QuantConnect.Orders.Slippage;
 using QuantConnect.Tests.Common.Data;
 
 namespace QuantConnect.Tests.Common.Orders.Fills
@@ -28,6 +29,57 @@ namespace QuantConnect.Tests.Common.Orders.Fills
     [TestFixture]
     public partial class EquityFillModelTests
     {
+        // the market opens at 100 and then trades from 90 to 110: only the open counts
+        [TestCase(10, 101, 0, OrderStatus.Filled, 100)]
+        [TestCase(10, 100, 0, OrderStatus.Canceled, 0)]
+        [TestCase(10, 99, 0, OrderStatus.Canceled, 0)]
+        [TestCase(-10, 99, 0, OrderStatus.Filled, 100)]
+        [TestCase(-10, 100, 0, OrderStatus.Canceled, 0)]
+        [TestCase(-10, 101, 0, OrderStatus.Canceled, 0)]
+        // 2% slippage
+        [TestCase(10, 103, 0.02, OrderStatus.Filled, 102)]
+        [TestCase(10, 101, 0.02, OrderStatus.Canceled, 0)]
+        [TestCase(-10, 97, 0.02, OrderStatus.Filled, 98)]
+        [TestCase(-10, 99, 0.02, OrderStatus.Canceled, 0)]
+        public void LimitOnOpenOrderOnlyFillsAtTheOpen(int quantity, decimal limitPrice, decimal slippage, OrderStatus expectedStatus, decimal expectedPrice)
+        {
+            foreach (var (model, resolution) in new (FillModel, Resolution)[] {
+                (new EquityFillModel(), Resolution.Minute), (new EquityFillModel(), Resolution.Daily), (new ImmediateFillModel(), Resolution.Minute) })
+            {
+                var config = CreateTradeBarConfig(Symbols.SPY, resolution);
+                var equity = CreateEquity(config);
+                equity.SetSlippageModel(new ConstantSlippageModel(slippage));
+                var configProvider = new MockSubscriptionDataConfigProvider(config);
+
+                var open = new DateTime(2015, 6, 5, 9, 30, 0);
+                var order = new LimitOrder(Symbols.SPY, quantity, limitPrice, open.AddHours(-1).ConvertToUtc(TimeZones.NewYork), "",
+                    new OrderProperties { TimeInForce = TimeInForce.OnOpen }) { Id = 7, Status = OrderStatus.Submitted };
+
+                OrderEvent Fill(DateTime barTime, TimeSpan period)
+                {
+                    TimeKeeper.SetUtcDateTime((barTime + period).ConvertToUtc(TimeZones.NewYork));
+                    equity.SetMarketPrice(new TradeBar(barTime, Symbols.SPY, 100, 110, 90, 105, 100, period));
+                    return model.Fill(new FillModelParameters(equity, order, configProvider, Time.OneHour, null)).Single();
+                }
+
+                if (resolution == Resolution.Minute)
+                {
+                    // trades through the limit before the open don't count
+                    var waiting = Fill(open.AddMinutes(-5), Time.OneMinute);
+                    Assert.AreEqual(OrderStatus.Submitted, waiting.Status);
+                    Assert.AreEqual(0, waiting.FillQuantity);
+                }
+
+                var fill = resolution == Resolution.Minute ? Fill(open, Time.OneMinute) : Fill(open, TimeSpan.FromHours(6.5) - Time.OneSecond);
+
+                Assert.AreEqual(expectedStatus, fill.Status, $"{model.GetType().Name} {resolution}");
+                Assert.AreEqual(expectedPrice, fill.FillPrice);
+                Assert.AreEqual(expectedStatus == OrderStatus.Filled ? quantity : 0, fill.FillQuantity);
+                Assert.AreEqual(order.Id, fill.OrderId);
+                Assert.AreEqual(OrderType.Limit, fill.OrderType);
+            }
+        }
+
         [Test]
         public void PerformsLimitFillBuy()
         {

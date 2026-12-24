@@ -15,6 +15,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 
 using Moq;
@@ -150,6 +151,33 @@ namespace QuantConnect.Tests.Common.Brokerages
             var order = new MarketOnOpenOrder(security.Symbol, 1, DateTime.UtcNow);
             var result = _interactiveBrokersBrokerageModel.CanSubmitOrder(security, order, out _);
             Assert.IsTrue(result);
+        }
+
+        [TestCase(SecurityType.Equity, OrderType.Limit, "07:20", true)]
+        [TestCase(SecurityType.Equity, OrderType.Limit, "16:05", true)]
+        [TestCase(SecurityType.Equity, OrderType.Limit, "09:29", false)]
+        [TestCase(SecurityType.Equity, OrderType.MarketOnOpen, "07:20", true)]
+        [TestCase(SecurityType.Equity, OrderType.Market, "07:20", false)]
+        [TestCase(SecurityType.Equity, OrderType.StopMarket, "07:20", false)]
+        [TestCase(SecurityType.Option, OrderType.Limit, "07:20", false)]
+        [TestCase(SecurityType.Future, OrderType.Limit, "07:20", false)]
+        public void OnOpenTimeInForceIsForEquityLimitOrders(SecurityType securityType, OrderType orderType, string localTime, bool shouldSubmit)
+        {
+            var security = new AlgorithmStub().AddSecurity(securityType, securityType == SecurityType.Future ? "ES" : "SPY");
+            // a Friday
+            var time = (new DateTime(2026, 12, 18) + TimeSpan.Parse(localTime, CultureInfo.InvariantCulture)).ConvertToUtc(TimeZones.NewYork);
+            security.SetLocalTimeKeeper(new LocalTimeKeeper(time, TimeZones.NewYork));
+            var properties = new InteractiveBrokersOrderProperties { TimeInForce = TimeInForce.OnOpen };
+            Order order = orderType switch
+            {
+                OrderType.Limit => new LimitOrder(security.Symbol, 1, 100, time, properties: properties),
+                OrderType.Market => new MarketOrder(security.Symbol, 1, time, properties: properties),
+                OrderType.MarketOnOpen => new MarketOnOpenOrder(security.Symbol, 1, time, properties: properties),
+                _ => new StopMarketOrder(security.Symbol, 1, 100, time, properties: properties)
+            };
+
+            Assert.AreEqual(shouldSubmit, _interactiveBrokersBrokerageModel.CanSubmitOrder(security, order, out var message), message?.Message);
+            Assert.AreEqual(shouldSubmit, message == null);
         }
 
         [TestCase(OrderType.ComboLegLimit, 2, true)]

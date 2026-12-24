@@ -536,6 +536,15 @@ namespace QuantConnect
             }
 
             /// <summary>
+            /// Returns a string message saying the given order can't be sent to the opening auction
+            /// </summary>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static string UnsupportedOnOpenOrder(Orders.Order order)
+            {
+                return Invariant($"The {nameof(Orders.TimeInForces.OnOpenTimeInForce)} time in force only supports Limit orders for equities, but got a {order.Type} order for {order.SecurityType}.");
+            }
+
+            /// <summary>
             /// Returns a string message saying the given order can't be worked by an IB algo
             /// </summary>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]

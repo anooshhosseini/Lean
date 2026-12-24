@@ -21,6 +21,7 @@ using QuantConnect.Data;
 using QuantConnect.Data.Market;
 using QuantConnect.Python;
 using QuantConnect.Orders.Fees;
+using QuantConnect.Orders.TimeInForces;
 using QuantConnect.Securities;
 using QuantConnect.Util;
 
@@ -69,6 +70,9 @@ namespace QuantConnect.Orders.Fills
                     orderEvents.Add(PythonWrapper != null
                         ? PythonWrapper.MarketFill(parameters.Security, parameters.Order as MarketOrder)
                         : MarketFill(parameters.Security, parameters.Order as MarketOrder));
+                    break;
+                case OrderType.Limit when parameters.Order.TimeInForce is OnOpenTimeInForce:
+                    orderEvents.Add(LimitOnOpenFill(parameters.Security, parameters.Order as LimitOrder));
                     break;
                 case OrderType.Limit:
                     orderEvents.Add(PythonWrapper != null
@@ -752,6 +756,48 @@ namespace QuantConnect.Orders.Fills
                         fill.FillQuantity = quantity;
                     }
                     break;
+            }
+
+            return fill;
+        }
+
+        /// <summary>
+        /// Limit on open fill model: a <see cref="LimitOrder"/> with <see cref="TimeInForce.OnOpen"/>. It fills when and where this model
+        /// fills a market on open order, if that price, slippage included, is better than the limit. Otherwise it's canceled
+        /// </summary>
+        /// <param name="asset">Asset we're trading with this order</param>
+        /// <param name="order">Order to be filled</param>
+        /// <returns>Order fill information detailing the average price and quantity filled.</returns>
+        protected virtual OrderEvent LimitOnOpenFill(Security asset, LimitOrder order)
+        {
+            var marketOnOpenOrder = new MarketOnOpenOrder(order.Symbol, order.Quantity, order.Time, order.Tag, order.Properties)
+            {
+                Id = order.Id,
+                Status = order.Status,
+                PriceCurrency = order.PriceCurrency
+            };
+            var open = PythonWrapper != null
+                ? PythonWrapper.MarketOnOpenFill(asset, marketOnOpenOrder)
+                : MarketOnOpenFill(asset, marketOnOpenOrder);
+
+            var fill = new OrderEvent(order, open.UtcTime, open.OrderFee, open.Message);
+            if (open.FillQuantity == 0)
+            {
+                // still waiting for the open
+                return fill;
+            }
+
+            // at the limit price itself an order may be left out of the auction, so as for any other limit order we don't assume a fill
+            if (order.Direction == OrderDirection.Buy ? open.FillPrice < order.LimitPrice : open.FillPrice > order.LimitPrice)
+            {
+                fill.Status = open.Status;
+                fill.FillQuantity = open.FillQuantity;
+                fill.FillPrice = open.FillPrice;
+            }
+            else
+            {
+                fill.Status = OrderStatus.Canceled;
+                fill.Message = Messages.FillModel.LimitNotReachedAtTheOpen(order, open.FillPrice);
             }
 
             return fill;
