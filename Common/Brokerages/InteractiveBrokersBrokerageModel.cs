@@ -236,6 +236,16 @@ namespace QuantConnect.Brokerages
                 return false;
             }
 
+            // IB algos: rejected here, so backtests and live agree, instead of by IB
+            if (order.Properties is InteractiveBrokersOrderProperties { AlgoStrategy: { } algoStrategy } && !string.IsNullOrWhiteSpace(algoStrategy) &&
+                (order.Type is not (OrderType.Market or OrderType.Limit) || order.TimeInForce is not DayTimeInForce))
+            {
+                message = new BrokerageMessageEvent(BrokerageMessageType.Warning, "NotSupported",
+                    Messages.InteractiveBrokersBrokerageModel.UnsupportedAlgoOrder(order, algoStrategy));
+
+                return false;
+            }
+
             // IB doesn't support index options and cash-settled options exercise
             if (order.Type == OrderType.OptionExercise &&
                 (security.Type == SecurityType.IndexOption ||

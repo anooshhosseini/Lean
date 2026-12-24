@@ -536,6 +536,15 @@ namespace QuantConnect
             }
 
             /// <summary>
+            /// Returns a string message saying the given order can't be worked by an IB algo
+            /// </summary>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static string UnsupportedAlgoOrder(Orders.Order order, string algoStrategy)
+            {
+                return Invariant($"The IB algo '{algoStrategy}' only supports Market and Limit orders with a Day time in force, but got a {order.Type} order with {order.TimeInForce.GetType().Name}.");
+            }
+
+            /// <summary>
             /// Returns a string message containing the minimum and maximum limits for the allowable order size as well as the currency
             /// </summary>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]

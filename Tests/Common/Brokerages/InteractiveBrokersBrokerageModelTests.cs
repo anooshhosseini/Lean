@@ -196,6 +196,46 @@ namespace QuantConnect.Tests.Common.Brokerages
             Assert.IsTrue(result);
         }
 
+        [TestCase(OrderType.Market, true, true)]
+        [TestCase(OrderType.Limit, true, true)]
+        [TestCase(OrderType.Market, false, false)]
+        [TestCase(OrderType.Limit, false, false)]
+        [TestCase(OrderType.MarketOnOpen, true, false)]
+        [TestCase(OrderType.StopMarket, true, false)]
+        public void AlgoOrdersAreMarketOrLimitDayOrders(OrderType orderType, bool day, bool shouldSubmit)
+        {
+            var security = new AlgorithmStub().AddEquity("SPY");
+            Order CreateOrder(string algoStrategy)
+            {
+                var properties = new InteractiveBrokersOrderProperties
+                {
+                    AlgoStrategy = algoStrategy,
+                    TimeInForce = day ? TimeInForce.Day : TimeInForce.GoodTilCanceled
+                };
+                // Friday 7:20 New York time, when market on open orders are allowed
+                var time = new DateTime(2026, 12, 18, 12, 20, 0);
+                security.SetLocalTimeKeeper(new LocalTimeKeeper(time, TimeZones.NewYork));
+                return orderType switch
+                {
+                    OrderType.Market => new MarketOrder(security.Symbol, 1, time, properties: properties),
+                    OrderType.Limit => new LimitOrder(security.Symbol, 1, 100, time, properties: properties),
+                    OrderType.MarketOnOpen => new MarketOnOpenOrder(security.Symbol, 1, time, properties: properties),
+                    _ => new StopMarketOrder(security.Symbol, 1, 100, time, properties: properties)
+                };
+            }
+
+            var canSubmit = _interactiveBrokersBrokerageModel.CanSubmitOrder(security, CreateOrder("Adaptive"), out var message);
+
+            Assert.AreEqual(shouldSubmit, canSubmit, message?.Message);
+            if (!shouldSubmit)
+            {
+                Assert.AreEqual("NotSupported", message.Code);
+                StringAssert.Contains("Adaptive", message.Message);
+            }
+            // the same order without an algo is not affected
+            Assert.IsTrue(_interactiveBrokersBrokerageModel.CanSubmitOrder(security, CreateOrder(string.Empty), out message), message?.Message);
+        }
+
         [TestCase(AccountType.Cash, 1)]
         [TestCase(AccountType.Margin, 10)]
         public void GetsCorrectLeverageForCfds(AccountType accountType, decimal expectedLeverage)

@@ -13,6 +13,7 @@
  * limitations under the License.
 */
 
+using System.Collections.Generic;
 using QuantConnect.Interfaces;
 
 namespace QuantConnect.Orders
@@ -57,11 +58,30 @@ namespace QuantConnect.Orders
         public bool OutsideRegularTradingHours { get; set; }
 
         /// <summary>
+        /// The IB algo which works the order, e.g. Adaptive, Vwap, Twap, ArrivalPx, PctVol, DarkIce, ClosePx. Null or empty for none
+        /// </summary>
+        /// <remarks>
+        /// Only for market and limit orders with a <see cref="TimeInForce.Day"/> time in force. The algo runs at IB: backtesting fills
+        /// the order like any other market or limit order.
+        /// </remarks>
+        public string AlgoStrategy { get; set; }
+
+        /// <summary>
+        /// The parameters of the <see cref="AlgoStrategy"/> by name, as IB documents them, e.g. adaptivePriority: Urgent, Normal or Patient
+        /// </summary>
+        public Dictionary<string, string> AlgoParameters { get; set; }
+
+        /// <summary>
         /// Returns a new instance clone of this object
         /// </summary>
         public override IOrderProperties Clone()
         {
-            return (InteractiveBrokersOrderProperties)MemberwiseClone();
+            var clone = (InteractiveBrokersOrderProperties)MemberwiseClone();
+            if (AlgoParameters != null)
+            {
+                clone.AlgoParameters = new Dictionary<string, string>(AlgoParameters);
+            }
+            return clone;
         }
     }
 }
