@@ -74,6 +74,9 @@ namespace QuantConnect.Orders.Fills
                 case OrderType.Limit when parameters.Order.TimeInForce is OnOpenTimeInForce:
                     orderEvents.Add(LimitOnOpenFill(parameters.Security, parameters.Order as LimitOrder));
                     break;
+                case OrderType.Limit when parameters.Order.TimeInForce is OnCloseTimeInForce:
+                    orderEvents.Add(LimitOnCloseFill(parameters.Security, parameters.Order as LimitOrder));
+                    break;
                 case OrderType.Limit:
                     orderEvents.Add(PythonWrapper != null
                         ? PythonWrapper.LimitFill(parameters.Security, parameters.Order as LimitOrder)
@@ -770,34 +773,62 @@ namespace QuantConnect.Orders.Fills
         /// <returns>Order fill information detailing the average price and quantity filled.</returns>
         protected virtual OrderEvent LimitOnOpenFill(Security asset, LimitOrder order)
         {
-            var marketOnOpenOrder = new MarketOnOpenOrder(order.Symbol, order.Quantity, order.Time, order.Tag, order.Properties)
+            var marketOnOpenOrder = new MarketOnOpenOrder(order.Symbol, order.Quantity, order.GetWorkingTime(), order.Tag, order.Properties)
             {
                 Id = order.Id,
                 Status = order.Status,
                 PriceCurrency = order.PriceCurrency
             };
-            var open = PythonWrapper != null
-                ? PythonWrapper.MarketOnOpenFill(asset, marketOnOpenOrder)
-                : MarketOnOpenFill(asset, marketOnOpenOrder);
 
-            var fill = new OrderEvent(order, open.UtcTime, open.OrderFee, open.Message);
-            if (open.FillQuantity == 0)
+            return LimitAuctionFill(order, PythonWrapper != null
+                ? PythonWrapper.MarketOnOpenFill(asset, marketOnOpenOrder)
+                : MarketOnOpenFill(asset, marketOnOpenOrder));
+        }
+
+        /// <summary>
+        /// Limit on close fill model: a <see cref="LimitOrder"/> with <see cref="TimeInForce.OnClose"/>. It fills when and where this model
+        /// fills a market on close order, if that price, slippage included, is better than the limit. Otherwise it's canceled
+        /// </summary>
+        /// <param name="asset">Asset we're trading with this order</param>
+        /// <param name="order">Order to be filled</param>
+        /// <returns>Order fill information detailing the average price and quantity filled.</returns>
+        protected virtual OrderEvent LimitOnCloseFill(Security asset, LimitOrder order)
+        {
+            var marketOnCloseOrder = new MarketOnCloseOrder(order.Symbol, order.Quantity, order.GetWorkingTime(), order.Tag, order.Properties)
             {
-                // still waiting for the open
+                Id = order.Id,
+                Status = order.Status,
+                PriceCurrency = order.PriceCurrency
+            };
+
+            return LimitAuctionFill(order, PythonWrapper != null
+                ? PythonWrapper.MarketOnCloseFill(asset, marketOnCloseOrder)
+                : MarketOnCloseFill(asset, marketOnCloseOrder));
+        }
+
+        /// <summary>
+        /// Fills or cancels a limit on open or on close order, given what a market order got in the same auction
+        /// </summary>
+        private static OrderEvent LimitAuctionFill(LimitOrder order, OrderEvent auction)
+        {
+            var fill = new OrderEvent(order, auction.UtcTime, auction.OrderFee, auction.Message);
+            if (auction.FillQuantity == 0)
+            {
+                // still waiting for the auction
                 return fill;
             }
 
             // at the limit price itself an order may be left out of the auction, so as for any other limit order we don't assume a fill
-            if (order.Direction == OrderDirection.Buy ? open.FillPrice < order.LimitPrice : open.FillPrice > order.LimitPrice)
+            if (order.Direction == OrderDirection.Buy ? auction.FillPrice < order.LimitPrice : auction.FillPrice > order.LimitPrice)
             {
-                fill.Status = open.Status;
-                fill.FillQuantity = open.FillQuantity;
-                fill.FillPrice = open.FillPrice;
+                fill.Status = auction.Status;
+                fill.FillQuantity = auction.FillQuantity;
+                fill.FillPrice = auction.FillPrice;
             }
             else
             {
                 fill.Status = OrderStatus.Canceled;
-                fill.Message = Messages.FillModel.LimitNotReachedAtTheOpen(order, open.FillPrice);
+                fill.Message = Messages.FillModel.LimitNotReachedInTheAuction(order, auction.FillPrice);
             }
 
             return fill;

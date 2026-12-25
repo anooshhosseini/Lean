@@ -742,6 +742,17 @@ namespace QuantConnect.Tests.Common.Orders
         }
 
         [Test]
+        public void DeserializesOrderOnCloseTimeInForce()
+        {
+            var orderProperties = new OrderProperties { TimeInForce = TimeInForce.OnClose };
+            var expected = new LimitOrder(Symbols.SPY, 10, 100, DateTime.Today, "", orderProperties);
+            TestOrderType(expected);
+
+            var actual = DeserializeOrder<LimitOrder>(JsonConvert.SerializeObject(expected));
+            Assert.IsInstanceOf<OnCloseTimeInForce>(actual.TimeInForce);
+        }
+
+        [Test]
         public void DeserializesOrderGoodTilDateTimeInForce()
         {
             var expiry = new DateTime(2018, 5, 26);

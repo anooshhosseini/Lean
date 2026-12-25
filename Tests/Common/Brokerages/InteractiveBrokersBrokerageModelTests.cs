@@ -180,6 +180,56 @@ namespace QuantConnect.Tests.Common.Brokerages
             Assert.AreEqual(shouldSubmit, message == null);
         }
 
+        [TestCase(SecurityType.Equity, OrderType.Limit, true)]
+        [TestCase(SecurityType.Equity, OrderType.MarketOnClose, true)]
+        [TestCase(SecurityType.Equity, OrderType.MarketOnOpen, false)]
+        [TestCase(SecurityType.Equity, OrderType.Market, false)]
+        [TestCase(SecurityType.Equity, OrderType.StopMarket, false)]
+        [TestCase(SecurityType.Option, OrderType.Limit, false)]
+        [TestCase(SecurityType.Future, OrderType.Limit, false)]
+        public void OnCloseTimeInForceIsForEquityLimitOrders(SecurityType securityType, OrderType orderType, bool shouldSubmit)
+        {
+            var security = new AlgorithmStub().AddSecurity(securityType, securityType == SecurityType.Future ? "ES" : "SPY");
+            // a Friday
+            var time = new DateTime(2026, 12, 18, 7, 20, 0).ConvertToUtc(TimeZones.NewYork);
+            security.SetLocalTimeKeeper(new LocalTimeKeeper(time, TimeZones.NewYork));
+            var properties = new InteractiveBrokersOrderProperties { TimeInForce = TimeInForce.OnClose };
+            Order order = orderType switch
+            {
+                OrderType.Limit => new LimitOrder(security.Symbol, 1, 100, time, properties: properties),
+                OrderType.Market => new MarketOrder(security.Symbol, 1, time, properties: properties),
+                OrderType.MarketOnOpen => new MarketOnOpenOrder(security.Symbol, 1, time, properties: properties),
+                OrderType.MarketOnClose => new MarketOnCloseOrder(security.Symbol, 1, time, properties: properties),
+                _ => new StopMarketOrder(security.Symbol, 1, 100, time, properties: properties)
+            };
+
+            Assert.AreEqual(shouldSubmit, _interactiveBrokersBrokerageModel.CanSubmitOrder(security, order, out var message), message?.Message);
+            Assert.AreEqual(shouldSubmit, message == null);
+        }
+
+        [TestCase("2024-11-26 11:00", true)]
+        [TestCase("2024-11-26 15:49", true)]
+        [TestCase("2024-11-26 15:50", false)]
+        [TestCase("2024-11-26 15:59", false)]
+        // the market closes at 13:00
+        [TestCase("2024-11-29 12:49", true)]
+        [TestCase("2024-11-29 12:50", false)]
+        public void LimitOnCloseOrdersCantBeUpdatedRightBeforeTheClose(string localTime, bool shouldUpdate)
+        {
+            var security = new AlgorithmStub().AddSecurity(SecurityType.Equity, "SPY");
+            var time = DateTime.Parse(localTime, CultureInfo.InvariantCulture).ConvertToUtc(TimeZones.NewYork);
+            security.SetLocalTimeKeeper(new LocalTimeKeeper(time, TimeZones.NewYork));
+            var request = new UpdateOrderRequest(time, 1, new UpdateOrderFields { LimitPrice = 101 });
+
+            var order = new LimitOrder(security.Symbol, 1, 100, time.AddHours(-2), properties: new InteractiveBrokersOrderProperties { TimeInForce = TimeInForce.OnClose });
+            Assert.AreEqual(shouldUpdate, _interactiveBrokersBrokerageModel.CanUpdateOrder(security, order, request, out var message));
+            Assert.AreEqual(shouldUpdate, message == null);
+
+            // a plain limit order isn't affected
+            order = new LimitOrder(security.Symbol, 1, 100, time.AddHours(-2), properties: new InteractiveBrokersOrderProperties());
+            Assert.IsTrue(_interactiveBrokersBrokerageModel.CanUpdateOrder(security, order, request, out _));
+        }
+
         [TestCase(OrderType.ComboLegLimit, 2, true)]
         [TestCase(OrderType.ComboLimit, 4, true)]
         [TestCase(OrderType.ComboLegLimit, 4, false)]

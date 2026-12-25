@@ -80,6 +80,100 @@ namespace QuantConnect.Tests.Common.Orders.Fills
             }
         }
 
+        // the market trades from 90 to 110 all day and closes at 100: only the close counts
+        [TestCase(10, 101, 0, OrderStatus.Filled, 100)]
+        [TestCase(10, 100, 0, OrderStatus.Canceled, 0)]
+        [TestCase(10, 99, 0, OrderStatus.Canceled, 0)]
+        [TestCase(-10, 99, 0, OrderStatus.Filled, 100)]
+        [TestCase(-10, 100, 0, OrderStatus.Canceled, 0)]
+        [TestCase(-10, 101, 0, OrderStatus.Canceled, 0)]
+        // 2% slippage
+        [TestCase(10, 103, 0.02, OrderStatus.Filled, 102)]
+        [TestCase(10, 101, 0.02, OrderStatus.Canceled, 0)]
+        [TestCase(-10, 97, 0.02, OrderStatus.Filled, 98)]
+        [TestCase(-10, 99, 0.02, OrderStatus.Canceled, 0)]
+        public void LimitOnCloseOrderOnlyFillsAtTheClose(int quantity, decimal limitPrice, decimal slippage, OrderStatus expectedStatus, decimal expectedPrice)
+        {
+            foreach (var (model, resolution) in new (FillModel, Resolution)[] {
+                (new EquityFillModel(), Resolution.Minute), (new EquityFillModel(), Resolution.Daily), (new ImmediateFillModel(), Resolution.Minute) })
+            {
+                var config = CreateTradeBarConfig(Symbols.SPY, resolution);
+                var equity = CreateEquity(config);
+                equity.SetSlippageModel(new ConstantSlippageModel(slippage));
+                var configProvider = new MockSubscriptionDataConfigProvider(config);
+
+                var open = new DateTime(2015, 6, 5, 9, 30, 0);
+                var close = new DateTime(2015, 6, 5, 16, 0, 0);
+                var order = new LimitOrder(Symbols.SPY, quantity, limitPrice, open.AddHours(-1).ConvertToUtc(TimeZones.NewYork), "",
+                    new OrderProperties { TimeInForce = TimeInForce.OnClose }) { Id = 7, Status = OrderStatus.Submitted };
+
+                OrderEvent Fill(DateTime barTime, TimeSpan period, decimal closePrice)
+                {
+                    TimeKeeper.SetUtcDateTime((barTime + period).ConvertToUtc(TimeZones.NewYork));
+                    equity.SetMarketPrice(new TradeBar(barTime, Symbols.SPY, 105, 110, 90, closePrice, 100, period));
+                    return model.Fill(new FillModelParameters(equity, order, configProvider, Time.OneHour, null)).Single();
+                }
+
+                if (resolution == Resolution.Minute)
+                {
+                    // trades through the limit before the close don't count, neither at the open nor in the last minutes
+                    foreach (var time in new[] { open.AddMinutes(-5), open, close.AddMinutes(-2) })
+                    {
+                        foreach (var price in new[] { 90, 110 })
+                        {
+                            var waiting = Fill(time, Time.OneMinute, price);
+                            Assert.AreEqual(OrderStatus.Submitted, waiting.Status);
+                            Assert.AreEqual(0, waiting.FillQuantity);
+                        }
+                    }
+                }
+
+                var fill = resolution == Resolution.Minute ? Fill(close.AddMinutes(-1), Time.OneMinute, 100) : Fill(open, close - open, 100);
+
+                Assert.AreEqual(expectedStatus, fill.Status, $"{model.GetType().Name} {resolution}");
+                Assert.AreEqual(expectedPrice, fill.FillPrice);
+                Assert.AreEqual(expectedStatus == OrderStatus.Filled ? quantity : 0, fill.FillQuantity);
+                Assert.AreEqual(order.Id, fill.OrderId);
+                Assert.AreEqual(OrderType.Limit, fill.OrderType);
+                if (expectedStatus == OrderStatus.Canceled)
+                {
+                    StringAssert.StartsWith("The limit on close order was canceled", fill.Message);
+                }
+            }
+        }
+
+        // the order is sent on Thursday, held until its parent fills on Friday at 11:00, and then works until the next auction
+        [TestCase(true, "2015-06-05 15:59")]
+        [TestCase(false, "2015-06-08 09:30")]
+        public void TriggeredAuctionOrdersWaitForTheAuctionAfterTheTrigger(bool onClose, string auctionBar)
+        {
+            var config = CreateTradeBarConfig(Symbols.SPY, Resolution.Minute);
+            var equity = CreateEquity(config);
+            var configProvider = new MockSubscriptionDataConfigProvider(config);
+            var triggered = new DateTime(2015, 6, 5, 11, 0, 0).ConvertToUtc(TimeZones.NewYork);
+            var order = new LimitOrder(Symbols.SPY, 10, 1000, triggered.AddDays(-1), "",
+                new OrderProperties { TimeInForce = onClose ? TimeInForce.OnClose : TimeInForce.OnOpen })
+            {
+                Id = 7,
+                Status = OrderStatus.Submitted,
+                Contingency = new OrderContingency(1, 1, [new(1, ContingencyType.OneTriggersOther, ContingencyRole.Child, true, triggered)])
+            };
+
+            OrderEvent Fill(DateTime barTime)
+            {
+                TimeKeeper.SetUtcDateTime(barTime.AddMinutes(1).ConvertToUtc(TimeZones.NewYork));
+                equity.SetMarketPrice(new TradeBar(barTime, Symbols.SPY, 100, 110, 90, 105, 100, Time.OneMinute));
+                return new EquityFillModel().Fill(new FillModelParameters(equity, order, configProvider, Time.OneHour, null)).Single();
+            }
+
+            Assert.AreEqual(OrderStatus.Submitted, Fill(new DateTime(2015, 6, 5, 11, 1, 0)).Status);
+            Assert.AreEqual(OrderStatus.Submitted, Fill(new DateTime(2015, 6, 5, 15, 58, 0)).Status);
+
+            var fill = Fill(Parse.DateTime(auctionBar));
+            Assert.AreEqual(OrderStatus.Filled, fill.Status);
+            Assert.AreEqual(onClose ? 105 : 100, fill.FillPrice);
+        }
+
         [Test]
         public void PerformsLimitFillBuy()
         {

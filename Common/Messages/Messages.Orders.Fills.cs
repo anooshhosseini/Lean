@@ -57,12 +57,13 @@ namespace QuantConnect
             }
 
             /// <summary>
-            /// Returns a string message saying the market opened at a price a limit on open order doesn't accept
+            /// Returns a string message saying the market opened or closed at a price a limit on open or on close order doesn't accept
             /// </summary>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public static string LimitNotReachedAtTheOpen(Orders.LimitOrder order, decimal openPrice)
+            public static string LimitNotReachedInTheAuction(Orders.LimitOrder order, decimal auctionPrice)
             {
-                return Invariant($"The limit on open order was canceled: the open at {openPrice} is not better than its limit price {order.LimitPrice}.");
+                var auction = order.TimeInForce is Orders.TimeInForces.OnCloseTimeInForce ? "close" : "open";
+                return Invariant($"The limit on {auction} order was canceled: the {auction} at {auctionPrice} is not better than its limit price {order.LimitPrice}.");
             }
 
             /// <summary>

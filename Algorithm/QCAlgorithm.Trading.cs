@@ -345,7 +345,7 @@ namespace QuantConnect.Algorithm
         }
 
         /// <summary>
-        /// Determines whether a <see cref="OrderType.MarketOnClose"/> order for the given security would be rejected
+        /// Determines whether a <see cref="OrderType.MarketOnClose"/> or limit on close order for the given security would be rejected
         /// for being submitted too close to the market close (within <see cref="Orders.MarketOnCloseOrder.SubmissionTimeBuffer"/>).
         /// Mirrors the validation enforced in <see cref="PreOrderChecksImpl"/>.
         /// </summary>
@@ -1005,11 +1005,12 @@ namespace QuantConnect.Algorithm
                     }
                 }
             }
-            else if (request.OrderType == OrderType.MarketOnClose)
+            else if (request.OrderType == OrderType.MarketOnClose || request.OrderProperties?.TimeInForce is OnCloseTimeInForce)
             {
+                var orderName = request.OrderType == OrderType.MarketOnClose ? nameof(OrderType.MarketOnClose) : $"{request.OrderType} {nameof(TimeInForce.OnClose)}";
                 if (security.Exchange.Hours.IsMarketAlwaysOpen)
                 {
-                    throw new InvalidOperationException($"Market never closes for this symbol {security.Symbol}, can no submit a {nameof(OrderType.MarketOnClose)} order.");
+                    throw new InvalidOperationException($"Market never closes for this symbol {security.Symbol}, can no submit a {orderName} order.");
                 }
 
                 // Enforce MarketOnClose submission buffer.
@@ -1019,7 +1020,7 @@ namespace QuantConnect.Algorithm
                 {
                     // Tell user the required buffer on these orders, also inform them it can be changed for special cases.
                     return OrderResponse.Error(request, OrderResponseErrorCode.MarketOnCloseOrderTooLate,
-                        $"MarketOnClose orders must be placed within {Orders.MarketOnCloseOrder.SubmissionTimeBuffer} before market close." +
+                        $"{orderName} orders must be placed within {Orders.MarketOnCloseOrder.SubmissionTimeBuffer} before market close." +
                         " Override this TimeSpan buffer by setting Orders.MarketOnCloseOrder.SubmissionTimeBuffer in QCAlgorithm.Initialize()."
                     );
                 }

@@ -68,8 +68,14 @@ namespace QuantConnect.Brokerages
             typeof(GoodTilCanceledTimeInForce),
             typeof(DayTimeInForce),
             typeof(GoodTilDateTimeInForce),
-            typeof(OnOpenTimeInForce)
+            typeof(OnOpenTimeInForce),
+            typeof(OnCloseTimeInForce)
         };
+
+        /// <summary>
+        /// Exchanges don't accept changes to on close orders in the last minutes before the close: from 15:50 for NYSE, 15:50 or 15:55 for Nasdaq
+        /// </summary>
+        private static readonly TimeSpan _limitOnCloseUpdateCutoff = TimeSpan.FromMinutes(10);
 
         /// <summary>
         /// Supported contingency types
@@ -237,12 +243,13 @@ namespace QuantConnect.Brokerages
                 return false;
             }
 
-            // a market on open order already goes to the opening auction, whatever its time in force
-            if (order.TimeInForce is OnOpenTimeInForce && order.Type != OrderType.MarketOnOpen
+            // a market on open or on close order already goes to its auction, whatever its time in force
+            if ((order.TimeInForce is OnOpenTimeInForce && order.Type != OrderType.MarketOnOpen
+                || order.TimeInForce is OnCloseTimeInForce && order.Type != OrderType.MarketOnClose)
                 && (order.Type != OrderType.Limit || security.Type != SecurityType.Equity))
             {
                 message = new BrokerageMessageEvent(BrokerageMessageType.Warning, "NotSupported",
-                    Messages.InteractiveBrokersBrokerageModel.UnsupportedOnOpenOrder(order));
+                    Messages.InteractiveBrokersBrokerageModel.UnsupportedAuctionOrder(order));
 
                 return false;
             }
@@ -286,6 +293,15 @@ namespace QuantConnect.Brokerages
             if (order.SecurityType == SecurityType.Forex && request.Quantity != null)
             {
                 return IsForexWithinOrderSizeLimits(order.Symbol.Value, request.Quantity.Value, out message);
+            }
+
+            if (order.Type == OrderType.Limit && order.TimeInForce is OnCloseTimeInForce
+                && security.LocalTime >= security.Exchange.Hours.GetNextMarketClose(security.LocalTime, false) - _limitOnCloseUpdateCutoff)
+            {
+                message = new BrokerageMessageEvent(BrokerageMessageType.Warning, "NotSupported",
+                    Messages.InteractiveBrokersBrokerageModel.LimitOnCloseUpdateTooLate(_limitOnCloseUpdateCutoff));
+
+                return false;
             }
 
             return true;

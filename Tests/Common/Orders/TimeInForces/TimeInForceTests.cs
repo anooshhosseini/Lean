@@ -199,6 +199,38 @@ namespace QuantConnect.Tests.Common.Orders.TimeInForces
             Assert.IsTrue(order.TimeInForce.IsOrderExpired(security, order));
         }
 
+        // during the day, after the close, and over a weekend
+        [TestCase("2018-04-26 11:00", "2018-04-26")]
+        [TestCase("2018-04-26 16:05", "2018-04-27")]
+        [TestCase("2018-04-27 16:05", "2018-04-30")]
+        public void OnCloseTimeInForceExpiresAfterTheDayOfTheClose(string orderTime, string closeDate)
+        {
+            var orderUtcTime = Parse.DateTime(orderTime).ConvertToUtc(TimeZones.NewYork);
+            var close = Parse.DateTime(closeDate);
+
+            var security = new Equity(
+                SecurityExchangeHoursTests.CreateUsEquitySecurityExchangeHours(),
+                new SubscriptionDataConfig(typeof(TradeBar), Symbols.SPY, Resolution.Minute, TimeZones.NewYork, TimeZones.NewYork, true, true, true),
+                new Cash(Currencies.USD, 0, 1m),
+                SymbolProperties.GetDefault(Currencies.USD),
+                ErrorCurrencyConverter.Instance,
+                RegisteredSecurityDataTypesProvider.Null
+            );
+            var localTimeKeeper = new LocalTimeKeeper(orderUtcTime, TimeZones.NewYork);
+            security.SetLocalTimeKeeper(localTimeKeeper);
+            var order = new LimitOrder(Symbols.SPY, 10, 100, orderUtcTime, "", new OrderProperties { TimeInForce = TimeInForce.OnClose });
+
+            // the closing price can come after the close: the official close of tick data, or a daily bar emitted at midnight
+            foreach (var time in new[] { Parse.DateTime(orderTime), close.AddHours(16), close.AddHours(16.1), close.AddDays(1) })
+            {
+                localTimeKeeper.UpdateTime(time.ConvertToUtc(TimeZones.NewYork));
+                Assert.IsFalse(order.TimeInForce.IsOrderExpired(security, order), $"{time}");
+            }
+
+            localTimeKeeper.UpdateTime(close.AddDays(1).AddMinutes(1).ConvertToUtc(TimeZones.NewYork));
+            Assert.IsTrue(order.TimeInForce.IsOrderExpired(security, order));
+        }
+
         [Test]
         public void DayTimeInForceForexOrderBefore5PMExpiresAt5PM()
         {

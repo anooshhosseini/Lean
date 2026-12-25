@@ -15,6 +15,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using NUnit.Framework;
 using QuantConnect.Algorithm;
 using QuantConnect.Data.Market;
@@ -1669,6 +1670,27 @@ namespace QuantConnect.Tests.Algorithm
 
             Assert.AreEqual(expectedStatus, ticket.Status);
             Assert.AreEqual(expectedStatus == OrderStatus.New ? OrderResponseErrorCode.None : OrderResponseErrorCode.MarketOnOpenNotAllowedDuringRegularHours,
+                ticket.SubmitRequest.Response.ErrorCode);
+            // a plain limit order isn't affected
+            Assert.AreEqual(OrderStatus.New, algo.LimitOrder(msft.Symbol, 1, 20m).Status);
+        }
+
+        // the same buffer as for market on close orders
+        [TestCase("07:20:00", OrderStatus.New)]
+        [TestCase("15:44:30", OrderStatus.New)]
+        [TestCase("15:44:31", OrderStatus.Invalid)]
+        [TestCase("15:59:00", OrderStatus.Invalid)]
+        [TestCase("16:05:00", OrderStatus.New)]
+        public void LimitOnCloseOrdersSubmissionTimeCheck(string time, OrderStatus expectedStatus)
+        {
+            var algo = GetAlgorithm(out var msft, 1, 0);
+            Update(msft, 25);
+            algo.SetDateTime((new DateTime(2026, 12, 18) + TimeSpan.Parse(time, CultureInfo.InvariantCulture)).ConvertToUtc(TimeZones.NewYork));
+
+            var ticket = algo.LimitOrder(msft.Symbol, 1, 20m, orderProperties: new OrderProperties { TimeInForce = TimeInForce.OnClose });
+
+            Assert.AreEqual(expectedStatus, ticket.Status);
+            Assert.AreEqual(expectedStatus == OrderStatus.New ? OrderResponseErrorCode.None : OrderResponseErrorCode.MarketOnCloseOrderTooLate,
                 ticket.SubmitRequest.Response.ErrorCode);
             // a plain limit order isn't affected
             Assert.AreEqual(OrderStatus.New, algo.LimitOrder(msft.Symbol, 1, 20m).Status);
