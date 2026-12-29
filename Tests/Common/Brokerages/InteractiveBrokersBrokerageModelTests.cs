@@ -207,6 +207,59 @@ namespace QuantConnect.Tests.Common.Brokerages
             Assert.AreEqual(shouldSubmit, message == null);
         }
 
+        [TestCase(SecurityType.Equity, OrderType.Limit, "Day", false, null, true)]
+        [TestCase(SecurityType.Equity, OrderType.Limit, "GoodTilCanceled", false, null, true)]
+        [TestCase(SecurityType.Equity, OrderType.Limit, "GoodTilDate", false, null, false)]
+        [TestCase(SecurityType.Equity, OrderType.Limit, "OnOpen", false, null, false)]
+        [TestCase(SecurityType.Equity, OrderType.Limit, "OnClose", false, null, false)]
+        [TestCase(SecurityType.Equity, OrderType.Limit, "Day", true, null, false)]
+        [TestCase(SecurityType.Equity, OrderType.Limit, "Day", false, "Adaptive", false)]
+        [TestCase(SecurityType.Equity, OrderType.Market, "Day", false, null, false)]
+        [TestCase(SecurityType.Equity, OrderType.StopMarket, "Day", false, null, false)]
+        [TestCase(SecurityType.Option, OrderType.Limit, "Day", false, null, false)]
+        [TestCase(SecurityType.Future, OrderType.Limit, "Day", false, null, false)]
+        public void MidPriceIsForUsEquityLimitOrders(SecurityType securityType, OrderType orderType, string timeInForce, bool outsideRegularTradingHours,
+            string algoStrategy, bool shouldSubmit)
+        {
+            var security = new AlgorithmStub().AddSecurity(securityType, securityType == SecurityType.Future ? "ES" : "SPY");
+            // a Friday, early enough for limit on open and on close orders
+            var time = new DateTime(2026, 12, 18, 7, 20, 0).ConvertToUtc(TimeZones.NewYork);
+            security.SetLocalTimeKeeper(new LocalTimeKeeper(time, TimeZones.NewYork));
+
+            Order CreateOrder(bool midPrice)
+            {
+                var properties = new InteractiveBrokersOrderProperties
+                {
+                    MidPrice = midPrice,
+                    OutsideRegularTradingHours = outsideRegularTradingHours,
+                    AlgoStrategy = algoStrategy,
+                    TimeInForce = timeInForce switch
+                    {
+                        "Day" => TimeInForce.Day,
+                        "GoodTilDate" => TimeInForce.GoodTilDate(time.AddDays(5)),
+                        "OnOpen" => TimeInForce.OnOpen,
+                        "OnClose" => TimeInForce.OnClose,
+                        _ => TimeInForce.GoodTilCanceled
+                    }
+                };
+                return orderType switch
+                {
+                    OrderType.Limit => new LimitOrder(security.Symbol, 1, 100, time, properties: properties),
+                    OrderType.Market => new MarketOrder(security.Symbol, 1, time, properties: properties),
+                    _ => new StopMarketOrder(security.Symbol, 1, 100, time, properties: properties)
+                };
+            }
+
+            Assert.AreEqual(shouldSubmit, _interactiveBrokersBrokerageModel.CanSubmitOrder(security, CreateOrder(true), out var message), message?.Message);
+            Assert.AreEqual(shouldSubmit, message == null);
+            if (!shouldSubmit)
+            {
+                StringAssert.StartsWith("IB MidPrice orders have to be Limit orders for US equities", message.Message);
+            }
+            // it's the MidPrice setting which isn't allowed
+            Assert.IsTrue(_interactiveBrokersBrokerageModel.CanSubmitOrder(security, CreateOrder(false), out message), message?.Message);
+        }
+
         [TestCase("2024-11-26 11:00", true)]
         [TestCase("2024-11-26 15:49", true)]
         [TestCase("2024-11-26 15:50", false)]

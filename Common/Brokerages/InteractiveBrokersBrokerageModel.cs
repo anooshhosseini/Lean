@@ -254,6 +254,17 @@ namespace QuantConnect.Brokerages
                 return false;
             }
 
+            if (order.Properties is InteractiveBrokersOrderProperties { MidPrice: true } midPrice
+                && (order.Type != OrderType.Limit || security.Type != SecurityType.Equity || security.Symbol.ID.Market != Market.USA
+                || order.TimeInForce is not (DayTimeInForce or GoodTilCanceledTimeInForce)
+                || midPrice.OutsideRegularTradingHours || !string.IsNullOrWhiteSpace(midPrice.AlgoStrategy)))
+            {
+                message = new BrokerageMessageEvent(BrokerageMessageType.Warning, "NotSupported",
+                    Messages.InteractiveBrokersBrokerageModel.UnsupportedMidPriceOrder(order));
+
+                return false;
+            }
+
             // IB algos: rejected here, so backtests and live agree, instead of by IB
             if (order.Properties is InteractiveBrokersOrderProperties { AlgoStrategy: { } algoStrategy } && !string.IsNullOrWhiteSpace(algoStrategy) &&
                 (order.Type is not (OrderType.Market or OrderType.Limit) || order.TimeInForce is not DayTimeInForce))

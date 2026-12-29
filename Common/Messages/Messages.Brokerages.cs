@@ -545,6 +545,16 @@ namespace QuantConnect
             }
 
             /// <summary>
+            /// Returns a string message saying the given order can't be an IB MidPrice order
+            /// </summary>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static string UnsupportedMidPriceOrder(Orders.Order order)
+            {
+                var properties = (Orders.InteractiveBrokersOrderProperties)order.Properties;
+                return Invariant($"IB MidPrice orders have to be Limit orders for US equities with a Day or GoodTilCanceled time in force, without {nameof(properties.OutsideRegularTradingHours)} or an IB algo, but got a {order.Type} order for {order.SecurityType} with {order.TimeInForce.GetType().Name}, {nameof(properties.OutsideRegularTradingHours)}: {properties.OutsideRegularTradingHours}, {nameof(properties.AlgoStrategy)}: '{properties.AlgoStrategy}'.");
+            }
+
+            /// <summary>
             /// Returns a string message saying it's too late to update a limit on close order
             /// </summary>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]

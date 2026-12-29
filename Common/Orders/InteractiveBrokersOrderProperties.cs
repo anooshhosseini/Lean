@@ -72,6 +72,16 @@ namespace QuantConnect.Orders
         public Dictionary<string, string> AlgoParameters { get; set; }
 
         /// <summary>
+        /// Set to true to send a limit order as an IB MidPrice order: it follows the midpoint of the bid and the ask,
+        /// and its limit price is the cap, the worst price it accepts
+        /// </summary>
+        /// <remarks>
+        /// Only for US equities during regular trading hours, with a <see cref="TimeInForce.Day"/> or <see cref="TimeInForce.GoodTilCanceled"/>
+        /// time in force. The order only fills if someone trades at the midpoint, so it can stay open.
+        /// </remarks>
+        public bool MidPrice { get; set; }
+
+        /// <summary>
         /// Returns a new instance clone of this object
         /// </summary>
         public override IOrderProperties Clone()

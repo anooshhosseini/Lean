@@ -77,6 +77,9 @@ namespace QuantConnect.Orders.Fills
                 case OrderType.Limit when parameters.Order.TimeInForce is OnCloseTimeInForce:
                     orderEvents.Add(LimitOnCloseFill(parameters.Security, parameters.Order as LimitOrder));
                     break;
+                case OrderType.Limit when parameters.Order.Properties is InteractiveBrokersOrderProperties { MidPrice: true }:
+                    orderEvents.Add(MidPriceFill(parameters.Security, parameters.Order as LimitOrder));
+                    break;
                 case OrderType.Limit:
                     orderEvents.Add(PythonWrapper != null
                         ? PythonWrapper.LimitFill(parameters.Security, parameters.Order as LimitOrder)
@@ -832,6 +835,86 @@ namespace QuantConnect.Orders.Fills
             }
 
             return fill;
+        }
+
+        /// <summary>
+        /// IB MidPrice fill model: a <see cref="LimitOrder"/> with <see cref="InteractiveBrokersOrderProperties.MidPrice"/>. For each bar in regular
+        /// trading hours the order rests at the midpoint of the opening bid and ask, or at the opening trade if there are no quotes, but never at a
+        /// worse price than its limit. It fills there if the bar trades through that price, otherwise it moves on to the midpoint of the next bar
+        /// </summary>
+        /// <param name="asset">Asset we're trading with this order</param>
+        /// <param name="order">Order to be filled</param>
+        /// <returns>Order fill information detailing the average price and quantity filled.</returns>
+        protected virtual OrderEvent MidPriceFill(Security asset, LimitOrder order)
+        {
+            var fill = new OrderEvent(order, asset.LocalTime.ConvertToUtc(asset.Exchange.TimeZone), OrderFee.Zero);
+            if (order.Status == OrderStatus.Canceled) return fill;
+
+            // neither the order nor its last update could take part in what was already under way
+            var workingTime = order.GetWorkingTime();
+            if (order.LastUpdateTime > workingTime)
+            {
+                workingTime = order.LastUpdateTime.Value;
+            }
+
+            if (!TryGetMidpointMarket(asset, workingTime.ConvertFromUtc(asset.Exchange.TimeZone), out var midpoint, out var low, out var high))
+            {
+                return fill;
+            }
+
+            var isBuy = order.Direction == OrderDirection.Buy;
+            var price = isBuy ? Math.Min(midpoint, order.LimitPrice) : Math.Max(midpoint, order.LimitPrice);
+            // at the price itself other orders may be ahead, so as for any other limit order we don't assume a fill
+            if (isBuy ? low < price : high > price)
+            {
+                fill.Status = OrderStatus.Filled;
+                fill.FillPrice = price;
+                // assume the order completely filled
+                fill.FillQuantity = order.Quantity;
+            }
+
+            return fill;
+        }
+
+        /// <summary>
+        /// Gets the bid/ask midpoint and the range of the trades that came after it, from the last bar or ticks
+        /// </summary>
+        /// <returns>False if there were no trades in regular trading hours since the given time</returns>
+        private static bool TryGetMidpointMarket(Security asset, DateTime since, out decimal midpoint, out decimal low, out decimal high)
+        {
+            midpoint = low = high = 0;
+            var hours = asset.Exchange.Hours;
+
+            var ticks = asset.Cache.GetAll<Tick>().ToList();
+            if (ticks.Count > 0)
+            {
+                var quoteTime = ticks.Where(x => x.TickType == TickType.Quote).Select(x => x.Time).DefaultIfEmpty().Max();
+                var trades = ticks.Where(x => x.TickType == TickType.Trade && x.Time >= since && x.Time >= quoteTime && hours.IsOpen(x.Time, false)).ToList();
+                if (trades.Count == 0 || asset.BidPrice == 0 || asset.AskPrice == 0)
+                {
+                    return false;
+                }
+
+                midpoint = (asset.BidPrice + asset.AskPrice) / 2;
+                low = trades.Min(x => x.Price);
+                high = trades.Max(x => x.Price);
+                return true;
+            }
+
+            var tradeBar = asset.Cache.GetData<TradeBar>();
+            if (tradeBar == null || tradeBar.Time < since || !hours.IsOpen(tradeBar.Time, tradeBar.EndTime, false))
+            {
+                return false;
+            }
+
+            var quoteBar = asset.Cache.GetData<QuoteBar>();
+            var hasQuotes = quoteBar?.Bid != null && quoteBar.Ask != null && quoteBar.Bid.Open != 0 && quoteBar.Ask.Open != 0
+                && quoteBar.Time == tradeBar.Time && quoteBar.EndTime == tradeBar.EndTime;
+
+            midpoint = hasQuotes ? quoteBar.Open : tradeBar.Open;
+            low = tradeBar.Low;
+            high = tradeBar.High;
+            return true;
         }
 
         /// <summary>

@@ -14,6 +14,7 @@
 */
 
 using System;
+using System.Globalization;
 using System.Linq;
 using NUnit.Framework;
 using QuantConnect.Data;
@@ -22,6 +23,7 @@ using QuantConnect.Indicators;
 using QuantConnect.Orders;
 using QuantConnect.Orders.Fills;
 using QuantConnect.Orders.Slippage;
+using QuantConnect.Securities.Equity;
 using QuantConnect.Tests.Common.Data;
 
 namespace QuantConnect.Tests.Common.Orders.Fills
@@ -172,6 +174,155 @@ namespace QuantConnect.Tests.Common.Orders.Fills
             var fill = Fill(Parse.DateTime(auctionBar));
             Assert.AreEqual(OrderStatus.Filled, fill.Status);
             Assert.AreEqual(onClose ? 105 : 100, fill.FillPrice);
+        }
+
+        // the bar opens with a bid of 99.9 and an ask of 100.1, and its trades go from low to high
+        [TestCase(10, 105, 99.95, 101, 100, true)]
+        [TestCase(10, 105, 100, 101, 0, true)]
+        [TestCase(10, 105, 100.05, 101, 0, true)]
+        [TestCase(-10, 95, 99, 100.05, 100, true)]
+        [TestCase(-10, 95, 99, 100, 0, true)]
+        [TestCase(-10, 95, 99, 99.95, 0, true)]
+        // the limit price is the cap
+        [TestCase(10, 99.8, 99.7, 101, 99.8, true)]
+        [TestCase(10, 99.8, 99.85, 101, 0, true)]
+        [TestCase(-10, 100.2, 99, 100.3, 100.2, true)]
+        [TestCase(-10, 100.2, 99, 100.15, 0, true)]
+        // the first trade is at 100.02: that's where the order rests if there are no quotes
+        [TestCase(10, 105, 100.01, 101, 100.02, false)]
+        [TestCase(10, 105, 100.02, 101, 0, false)]
+        [TestCase(-10, 95, 99, 100.03, 100.02, false)]
+        public void MidPriceOrderFillsAtTheMidpoint(int quantity, decimal limitPrice, decimal low, decimal high, decimal expectedPrice, bool quotes)
+        {
+            foreach (var model in new FillModel[] { new EquityFillModel(), new ImmediateFillModel() })
+            {
+                var (equity, fill) = MidPriceSetup(model, quantity, limitPrice, new DateTime(2015, 6, 5, 11, 0, 0));
+
+                var result = fill(new DateTime(2015, 6, 5, 11, 0, 0), low, high, quotes ? 99.9m : 0);
+
+                Assert.AreEqual(expectedPrice == 0 ? OrderStatus.Submitted : OrderStatus.Filled, result.Status, model.GetType().Name);
+                Assert.AreEqual(expectedPrice, result.FillPrice);
+                Assert.AreEqual(expectedPrice == 0 ? 0 : quantity, result.FillQuantity);
+                Assert.AreEqual(OrderType.Limit, result.OrderType);
+            }
+        }
+
+        // the order is sent at 11:00:30, so it can't take part in the bar under way, or is there before the market opens
+        [TestCase("11:00:30", "11:00", false)]
+        [TestCase("11:00:30", "11:01", true)]
+        [TestCase("08:00", "09:29", false)]
+        [TestCase("08:00", "09:30", true)]
+        [TestCase("11:00", "15:59", true)]
+        [TestCase("11:00", "16:00", false)]
+        public void MidPriceOrderOnlyWorksInRegularHoursAfterItIsSent(string orderTime, string barTime, bool shouldFill)
+        {
+            var date = new DateTime(2015, 6, 5);
+            var (_, fill) = MidPriceSetup(new EquityFillModel(), 10, 105, date + TimeSpan.Parse(orderTime, CultureInfo.InvariantCulture));
+
+            Assert.AreEqual(shouldFill ? OrderStatus.Filled : OrderStatus.Submitted, fill(date + TimeSpan.Parse(barTime, CultureInfo.InvariantCulture), 99, 101, 99.9m).Status);
+        }
+
+        [Test]
+        public void MidPriceOrderFollowsTheMidpoint()
+        {
+            var start = new DateTime(2015, 6, 5, 11, 0, 0);
+            var (_, fill) = MidPriceSetup(new EquityFillModel(), 10, 105, start);
+
+            // the market runs away from the order, and comes back a little: to the midpoint of 102, not to the one of 100 the order started with
+            Assert.AreEqual(OrderStatus.Submitted, fill(start, 100.01m, 101, 99.9m).Status);
+            Assert.AreEqual(OrderStatus.Submitted, fill(start.AddMinutes(1), 101.01m, 102, 100.9m).Status);
+            var result = fill(start.AddMinutes(2), 101.99m, 102.5m, 101.9m);
+            Assert.AreEqual(OrderStatus.Filled, result.Status);
+            Assert.AreEqual(102, result.FillPrice);
+        }
+
+        [Test]
+        public void MidPriceOrderUpdateDoesNotFillOnAnOldBar()
+        {
+            var start = new DateTime(2015, 6, 5, 11, 0, 0);
+            var order = CreateMidPriceOrder(10, 99, start);
+            var (equity, fill) = MidPriceSetup(new EquityFillModel(), order);
+
+            // the trades went through the midpoint, but not through the cap
+            Assert.AreEqual(OrderStatus.Submitted, fill(start, 99.5m, 101, 99.9m).Status);
+
+            // the cap is raised above them two minutes later, without any new trade
+            var updateTime = start.AddMinutes(3).ConvertToUtc(TimeZones.NewYork);
+            TimeKeeper.SetUtcDateTime(updateTime);
+            order.ApplyUpdateOrderRequest(new UpdateOrderRequest(updateTime, order.Id, new UpdateOrderFields { LimitPrice = 105 }));
+            order.LastUpdateTime = updateTime;
+            var config = CreateTradeBarConfig(Symbols.SPY);
+            var stale = new EquityFillModel().Fill(new FillModelParameters(equity, order, new MockSubscriptionDataConfigProvider(config), Time.OneHour, null)).Single();
+            Assert.AreEqual(OrderStatus.Submitted, stale.Status);
+
+            Assert.AreEqual(100, fill(start.AddMinutes(3), 99.5m, 101, 99.9m).FillPrice);
+        }
+
+        // milliseconds after the order: a quote with a midpoint of 100, then a trade, then maybe another quote
+        [TestCase(99.99, true, false, true)]
+        [TestCase(100, true, false, false)]
+        [TestCase(100.01, true, false, false)]
+        // the trade was before the order
+        [TestCase(99.99, false, false, false)]
+        // the midpoint moved to 101 after the trade
+        [TestCase(100.5, true, true, false)]
+        public void MidPriceOrderFillsWithTicks(decimal tradePrice, bool tradeAfterOrder, bool quoteAfterTrade, bool shouldFill)
+        {
+            var config = CreateTickConfig(Symbols.SPY);
+            var equity = CreateEquity(config);
+            var start = new DateTime(2015, 6, 5, 11, 0, 0);
+            var order = CreateMidPriceOrder(10, 105, tradeAfterOrder ? start : start.AddMilliseconds(3));
+
+            OrderEvent result = null;
+            void Send(int milliseconds, Tick tick)
+            {
+                TimeKeeper.SetUtcDateTime(start.AddMilliseconds(milliseconds).ConvertToUtc(TimeZones.NewYork));
+                equity.Update(new[] { tick }, typeof(Tick), false);
+                result = new EquityFillModel().Fill(new FillModelParameters(equity, order, new MockSubscriptionDataConfigProvider(config), Time.OneHour, null)).Single();
+            }
+            void Quote(int milliseconds, decimal bid) => Send(milliseconds, new Tick(start.AddMilliseconds(milliseconds), Symbols.SPY, bid, bid + 0.2m));
+
+            Quote(1, 99.9m);
+            Assert.AreEqual(OrderStatus.Submitted, result.Status);
+            Send(2, new Tick(start.AddMilliseconds(2), Symbols.SPY, "", Exchange.ARCA, 100, tradePrice));
+            if (quoteAfterTrade)
+            {
+                Assert.AreEqual(OrderStatus.Submitted, result.Status);
+                Quote(4, 100.9m);
+            }
+
+            Assert.AreEqual(shouldFill ? OrderStatus.Filled : OrderStatus.Submitted, result.Status);
+            Assert.AreEqual(shouldFill ? 100 : 0, result.FillPrice);
+        }
+
+        private static LimitOrder CreateMidPriceOrder(int quantity, decimal limitPrice, DateTime orderTime)
+        {
+            return new LimitOrder(Symbols.SPY, quantity, limitPrice, orderTime.ConvertToUtc(TimeZones.NewYork), "",
+                new InteractiveBrokersOrderProperties { TimeInForce = TimeInForce.Day, MidPrice = true }) { Id = 7, Status = OrderStatus.Submitted };
+        }
+
+        private (Equity Equity, Func<DateTime, decimal, decimal, decimal, OrderEvent> Fill) MidPriceSetup(FillModel model, int quantity, decimal limitPrice, DateTime orderTime)
+        {
+            return MidPriceSetup(model, CreateMidPriceOrder(quantity, limitPrice, orderTime));
+        }
+
+        /// <returns>The equity, and a function that sends it a minute bar, by time, low, high and opening bid (0 for none), and returns what happens to the order</returns>
+        private (Equity Equity, Func<DateTime, decimal, decimal, decimal, OrderEvent> Fill) MidPriceSetup(FillModel model, LimitOrder order)
+        {
+            var config = CreateTradeBarConfig(Symbols.SPY);
+            var equity = CreateEquity(config);
+
+            return (equity, (time, low, high, bid) =>
+            {
+                TimeKeeper.SetUtcDateTime(time.AddMinutes(1).ConvertToUtc(TimeZones.NewYork));
+                equity.SetMarketPrice(new TradeBar(time, Symbols.SPY, 100.02m, high, low, high, 100, Time.OneMinute));
+                if (bid != 0)
+                {
+                    // the quotes the bar closes with don't matter
+                    equity.SetMarketPrice(new QuoteBar(time, Symbols.SPY, new Bar(bid, 200, 1, 150), 1, new Bar(bid + 0.2m, 200, 1, 160), 1, Time.OneMinute));
+                }
+                return model.Fill(new FillModelParameters(equity, order, new MockSubscriptionDataConfigProvider(config), Time.OneHour, null)).Single();
+            });
         }
 
         [Test]
