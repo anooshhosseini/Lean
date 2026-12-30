@@ -48,6 +48,16 @@ namespace QuantConnect.Orders
         public static readonly TimeInForce OnClose = new OnCloseTimeInForce();
 
         /// <summary>
+        /// Gets a <see cref="ImmediateOrCancelTimeInForce"/> instance: a <see cref="LimitOrder"/> with it fills as much as it can right away, the rest is canceled
+        /// </summary>
+        public static readonly TimeInForce ImmediateOrCancel = new ImmediateOrCancelTimeInForce();
+
+        /// <summary>
+        /// Gets a <see cref="FillOrKillTimeInForce"/> instance: a <see cref="LimitOrder"/> with it fills completely right away, or it's canceled
+        /// </summary>
+        public static readonly TimeInForce FillOrKill = new FillOrKillTimeInForce();
+
+        /// <summary>
         /// Gets a <see cref="GoodTilDateTimeInForce"/> instance
         /// </summary>
         public static Func<DateTime, TimeInForce> GoodTilDate => (DateTime expiry) => new GoodTilDateTimeInForce(expiry);

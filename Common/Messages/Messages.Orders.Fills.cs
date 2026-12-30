@@ -67,6 +67,16 @@ namespace QuantConnect
             }
 
             /// <summary>
+            /// Returns a string message saying what an immediate or cancel or a fill or kill order could have got when it was canceled
+            /// </summary>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static string ImmediateOrderCanceled(Orders.LimitOrder order, Orders.OrderEvent market)
+            {
+                var orderName = order.TimeInForce is Orders.TimeInForces.FillOrKillTimeInForce ? "fill or kill" : "immediate or cancel";
+                return Invariant($"The {orderName} order was canceled: {market.FillQuantity} of {order.Quantity} available at {market.FillPrice}, with a limit price of {order.LimitPrice}.");
+            }
+
+            /// <summary>
             /// Returns a string message containing the given subscribedTypes
             /// </summary>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]

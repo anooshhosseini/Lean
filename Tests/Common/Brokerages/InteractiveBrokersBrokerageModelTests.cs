@@ -260,6 +260,67 @@ namespace QuantConnect.Tests.Common.Brokerages
             Assert.IsTrue(_interactiveBrokersBrokerageModel.CanSubmitOrder(security, CreateOrder(false), out message), message?.Message);
         }
 
+        [TestCase(SecurityType.Equity, OrderType.Limit, "11:00", false, "", true)]
+        [TestCase(SecurityType.Equity, OrderType.Limit, "09:30", false, "", true)]
+        [TestCase(SecurityType.Equity, OrderType.Limit, "15:59:59", false, "", true)]
+        // the market is closed: nothing to fill against right away
+        [TestCase(SecurityType.Equity, OrderType.Limit, "16:00", false, "can only be sent during regular trading hours", false)]
+        [TestCase(SecurityType.Equity, OrderType.Limit, "08:00", false, "can only be sent during regular trading hours", false)]
+        [TestCase(SecurityType.Equity, OrderType.Limit, "00:30", false, "can only be sent during regular trading hours", false)]
+        // IB ignores that setting for them
+        [TestCase(SecurityType.Equity, OrderType.Limit, "08:00", true, "outside regular trading hours: True", false)]
+        [TestCase(SecurityType.Equity, OrderType.Limit, "11:00", true, "outside regular trading hours: True", false)]
+        [TestCase(SecurityType.Equity, OrderType.Limit, "17:00", true, "outside regular trading hours: True", false)]
+        [TestCase(SecurityType.Equity, OrderType.Market, "11:00", false, "only support Limit orders for US equities", false)]
+        [TestCase(SecurityType.Equity, OrderType.StopMarket, "11:00", false, "only support Limit orders for US equities", false)]
+        [TestCase(SecurityType.Option, OrderType.Limit, "11:00", false, "only support Limit orders for US equities", false)]
+        [TestCase(SecurityType.Future, OrderType.Limit, "11:00", false, "only support Limit orders for US equities", false)]
+        public void ImmediateOrdersAreForUsEquityLimitOrdersWhileTheMarketIsOpen(SecurityType securityType, OrderType orderType, string timeOfDay,
+            bool outsideRegularTradingHours, string expectedMessage, bool shouldSubmit)
+        {
+            var security = new AlgorithmStub().AddSecurity(securityType, securityType == SecurityType.Future ? "ES" : "SPY");
+            var time = new DateTime(2026, 12, 18).Add(TimeSpan.Parse(timeOfDay, CultureInfo.InvariantCulture)).ConvertToUtc(TimeZones.NewYork);
+            security.SetLocalTimeKeeper(new LocalTimeKeeper(time, TimeZones.NewYork));
+
+            foreach (var timeInForce in new[] { TimeInForce.ImmediateOrCancel, TimeInForce.FillOrKill })
+            {
+                var properties = new InteractiveBrokersOrderProperties { TimeInForce = timeInForce, OutsideRegularTradingHours = outsideRegularTradingHours };
+                Order order = orderType switch
+                {
+                    OrderType.Limit => new LimitOrder(security.Symbol, 1, 100, time, properties: properties),
+                    OrderType.Market => new MarketOrder(security.Symbol, 1, time, properties: properties),
+                    _ => new StopMarketOrder(security.Symbol, 1, 100, time, properties: properties)
+                };
+
+                Assert.AreEqual(shouldSubmit, _interactiveBrokersBrokerageModel.CanSubmitOrder(security, order, out var message), message?.Message);
+                Assert.AreEqual(shouldSubmit, message == null);
+                if (!shouldSubmit)
+                {
+                    StringAssert.Contains(expectedMessage, message.Message);
+                }
+            }
+        }
+
+        [Test]
+        public void ImmediateOrdersAreNotPartOfContingentOrders()
+        {
+            var security = new AlgorithmStub().AddEquity("SPY");
+            var time = new DateTime(2026, 12, 18, 11, 0, 0).ConvertToUtc(TimeZones.NewYork);
+            security.SetLocalTimeKeeper(new LocalTimeKeeper(time, TimeZones.NewYork));
+
+            foreach (var (timeInForce, shouldSubmit) in new[] { (TimeInForce.Day, true), (TimeInForce.ImmediateOrCancel, false), (TimeInForce.FillOrKill, false) })
+            {
+                var order = new LimitOrder(security.Symbol, 1, 100, time, properties: new InteractiveBrokersOrderProperties { TimeInForce = timeInForce });
+                order.Contingency = new OrderContingency(1, 2, []).WithLinks([new(1, ContingencyType.OneUpdatesOther)]);
+
+                Assert.AreEqual(shouldSubmit, _interactiveBrokersBrokerageModel.CanSubmitOrder(security, order, out var message), message?.Message);
+                if (!shouldSubmit)
+                {
+                    StringAssert.Contains("contingent: True", message.Message);
+                }
+            }
+        }
+
         [TestCase("2024-11-26 11:00", true)]
         [TestCase("2024-11-26 15:49", true)]
         [TestCase("2024-11-26 15:50", false)]

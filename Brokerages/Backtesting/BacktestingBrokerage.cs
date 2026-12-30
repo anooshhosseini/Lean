@@ -24,6 +24,7 @@ using QuantConnect.Logging;
 using QuantConnect.Orders;
 using QuantConnect.Orders.Fills;
 using QuantConnect.Orders.Fees;
+using QuantConnect.Orders.TimeInForces;
 using QuantConnect.Securities;
 using QuantConnect.Securities.Option;
 using QuantConnect.Util;
@@ -278,8 +279,9 @@ namespace QuantConnect.Brokerages.Backtesting
                         continue;
                     }
 
-                    // all order fills are processed on the next bar (except for market orders)
-                    if (order.Time == Algorithm.UtcTime && order.Type != OrderType.Market && order.Type != OrderType.ComboMarket && order.Type != OrderType.OptionExercise)
+                    // all order fills are processed on the next bar (except for market orders, and immediate or cancel ones which act like them)
+                    if (order.Time == Algorithm.UtcTime && order.Type != OrderType.Market && order.Type != OrderType.ComboMarket && order.Type != OrderType.OptionExercise
+                        && order.TimeInForce is not ImmediateOrCancelTimeInForce)
                     {
                         stillNeedsScan = true;
                         continue;

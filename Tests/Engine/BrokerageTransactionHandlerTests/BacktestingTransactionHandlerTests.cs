@@ -261,6 +261,72 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             }
         }
 
+        // the bid is 99.9 and the ask 100.1. Unlike a plain limit order, an immediate one is over at the moment it's sent
+        [TestCase("ImmediateOrCancel", 100.1, 10, OrderStatus.Filled, 10)]
+        [TestCase("FillOrKill", 100.1, 10, OrderStatus.Filled, 10)]
+        [TestCase("ImmediateOrCancel", 100, 10, OrderStatus.Canceled, 0)]
+        [TestCase("FillOrKill", 100, 10, OrderStatus.Canceled, 0)]
+        // a fill model with 4 available
+        [TestCase("ImmediateOrCancel", 100.1, 4, OrderStatus.Canceled, 4)]
+        [TestCase("FillOrKill", 100.1, 4, OrderStatus.Canceled, 0)]
+        [TestCase("Day", 105, 10, OrderStatus.Submitted, 0)]
+        public void ImmediateOrdersAreDoneAtTheMomentTheyAreSent(string timeInForce, decimal limitPrice, int available, OrderStatus expectedStatus, int expectedQuantity)
+        {
+            var transactionHandler = new BacktestingTransactionHandler();
+            using var brokerage = new BacktestingBrokerage(_algorithm);
+            transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
+            _algorithm.Transactions.SetOrderProcessor(transactionHandler);
+
+            try
+            {
+                _algorithm.SetBrokerageModel(BrokerageName.InteractiveBrokersBrokerage);
+                var time = new DateTime(2026, 12, 18, 11, 0, 0);
+                _algorithm.SetDateTime(time.ConvertToUtc(TimeZones.NewYork));
+                var security = _algorithm.AddEquity("SPY");
+                security.FillModel = new LimitedMarketFillModel { Available = available };
+                security.SetMarketPrice(new TradeBar(time.AddMinutes(-1), security.Symbol, 100, 100, 100, 100, 100, Time.OneMinute));
+                security.SetMarketPrice(new QuoteBar(time.AddMinutes(-1), security.Symbol, new Bar(99.9m, 99.9m, 99.9m, 99.9m), 1, new Bar(100.1m, 100.1m, 100.1m, 100.1m), 1, Time.OneMinute));
+
+                var events = new List<OrderEvent>();
+                brokerage.OrdersStatusChanged += (_, orderEvents) => events.AddRange(orderEvents);
+
+                var ticket = _algorithm.LimitOrder(security.Symbol, 10, limitPrice, orderProperties: new InteractiveBrokersOrderProperties
+                {
+                    TimeInForce = timeInForce switch { "Day" => TimeInForce.Day, "FillOrKill" => TimeInForce.FillOrKill, _ => TimeInForce.ImmediateOrCancel }
+                });
+                // the end of the time step, and another one without new data
+                brokerage.Scan();
+                brokerage.Scan();
+
+                Assert.AreEqual(expectedStatus, ticket.Status, ticket.SubmitRequest.Response.ErrorMessage);
+                Assert.AreEqual(expectedQuantity, ticket.QuantityFilled);
+                Assert.AreEqual(expectedQuantity, security.Holdings.Quantity);
+                Assert.AreEqual(expectedStatus, events.Last().Status);
+                Assert.AreEqual(expectedStatus == OrderStatus.Submitted ? 1 : 0, transactionHandler.GetOpenOrders().Count);
+                Assert.AreEqual(1 + (expectedQuantity != 0 ? 1 : 0) + (expectedStatus == OrderStatus.Canceled ? 1 : 0), events.Count);
+            }
+            finally
+            {
+                transactionHandler.Exit();
+            }
+        }
+
+        private class LimitedMarketFillModel : EquityFillModel
+        {
+            public int Available { get; init; }
+
+            public override OrderEvent MarketFill(Security asset, MarketOrder order)
+            {
+                var fill = base.MarketFill(asset, order);
+                if (Available < order.Quantity)
+                {
+                    fill.FillQuantity = Available;
+                    fill.Status = OrderStatus.PartiallyFilled;
+                }
+                return fill;
+            }
+        }
+
         [Test]
         public void ProcessesOrdersInLivePaperTrading()
         {

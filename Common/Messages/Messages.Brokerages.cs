@@ -555,6 +555,24 @@ namespace QuantConnect
             }
 
             /// <summary>
+            /// Returns a string message saying the given order can't be an immediate or cancel or a fill or kill one
+            /// </summary>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static string UnsupportedImmediateOrder(Orders.Order order, bool outsideRegularTradingHours)
+            {
+                return Invariant($"The {nameof(TimeInForce.ImmediateOrCancel)} and {nameof(TimeInForce.FillOrKill)} time in force only support Limit orders for US equities which are not part of a contingent order, during regular trading hours, but got a {order.Type} order for {order.SecurityType} with {order.TimeInForce.GetType().Name}, contingent: {order.Contingency != null}, outside regular trading hours: {outsideRegularTradingHours}.");
+            }
+
+            /// <summary>
+            /// Returns a string message saying the market is closed for an immediate or cancel or a fill or kill order
+            /// </summary>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static string ImmediateOrderWhileClosed(Orders.Order order)
+            {
+                return Invariant($"An order with {order.TimeInForce.GetType().Name} can only be sent during regular trading hours: it can't fill right away while the market is closed.");
+            }
+
+            /// <summary>
             /// Returns a string message saying it's too late to update a limit on close order
             /// </summary>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]

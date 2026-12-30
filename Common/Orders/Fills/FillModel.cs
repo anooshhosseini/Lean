@@ -77,6 +77,9 @@ namespace QuantConnect.Orders.Fills
                 case OrderType.Limit when parameters.Order.TimeInForce is OnCloseTimeInForce:
                     orderEvents.Add(LimitOnCloseFill(parameters.Security, parameters.Order as LimitOrder));
                     break;
+                case OrderType.Limit when parameters.Order.TimeInForce is ImmediateOrCancelTimeInForce:
+                    orderEvents = ImmediateLimitFill(parameters.Security, parameters.Order as LimitOrder);
+                    break;
                 case OrderType.Limit when parameters.Order.Properties is InteractiveBrokersOrderProperties { MidPrice: true }:
                     orderEvents.Add(MidPriceFill(parameters.Security, parameters.Order as LimitOrder));
                     break;
@@ -835,6 +838,55 @@ namespace QuantConnect.Orders.Fills
             }
 
             return fill;
+        }
+
+        /// <summary>
+        /// Immediate or cancel and fill or kill model: a <see cref="LimitOrder"/> with <see cref="TimeInForce.ImmediateOrCancel"/> or
+        /// <see cref="TimeInForce.FillOrKill"/>. It fills when and where this model fills a market order, if that price, slippage included,
+        /// is not worse than the limit. What doesn't fill then is canceled
+        /// </summary>
+        /// <param name="asset">Asset we're trading with this order</param>
+        /// <param name="order">Order to be filled</param>
+        /// <returns>Order fill information detailing the average price and quantity filled, and the cancellation of the rest</returns>
+        protected virtual List<OrderEvent> ImmediateLimitFill(Security asset, LimitOrder order)
+        {
+            var marketOrder = new MarketOrder(order.Symbol, order.Quantity, order.GetWorkingTime(), order.Tag, order.Properties)
+            {
+                Id = order.Id,
+                Status = order.Status,
+                PriceCurrency = order.PriceCurrency
+            };
+
+            var market = PythonWrapper != null ? PythonWrapper.MarketFill(asset, marketOrder) : MarketFill(asset, marketOrder);
+
+            var fill = new OrderEvent(order, market.UtcTime, market.OrderFee, market.Message);
+            var orderEvents = new List<OrderEvent>(1) { fill };
+            if (market.FillQuantity == 0)
+            {
+                // still waiting for a price
+                return orderEvents;
+            }
+
+            // unlike a resting limit order it takes what's there, so the limit price itself is good enough
+            var isPriceAccepted = order.Direction == OrderDirection.Buy ? market.FillPrice <= order.LimitPrice : market.FillPrice >= order.LimitPrice;
+            var isComplete = Math.Abs(market.FillQuantity) >= order.AbsoluteQuantity;
+            if (isPriceAccepted && (isComplete || order.TimeInForce is not FillOrKillTimeInForce))
+            {
+                fill.Status = market.Status;
+                fill.FillQuantity = market.FillQuantity;
+                fill.FillPrice = market.FillPrice;
+                if (isComplete)
+                {
+                    return orderEvents;
+                }
+
+                fill = new OrderEvent(order, market.UtcTime, OrderFee.Zero);
+                orderEvents.Add(fill);
+            }
+
+            fill.Status = OrderStatus.Canceled;
+            fill.Message = Messages.FillModel.ImmediateOrderCanceled(order, market);
+            return orderEvents;
         }
 
         /// <summary>

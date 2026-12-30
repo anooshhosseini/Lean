@@ -752,6 +752,18 @@ namespace QuantConnect.Tests.Common.Orders
             Assert.IsInstanceOf<OnCloseTimeInForce>(actual.TimeInForce);
         }
 
+        [TestCase(true, typeof(FillOrKillTimeInForce))]
+        [TestCase(false, typeof(ImmediateOrCancelTimeInForce))]
+        public void DeserializesOrderImmediateTimeInForce(bool fillOrKill, Type expectedType)
+        {
+            var orderProperties = new OrderProperties { TimeInForce = fillOrKill ? TimeInForce.FillOrKill : TimeInForce.ImmediateOrCancel };
+            var expected = new LimitOrder(Symbols.SPY, 10, 100, DateTime.Today, "", orderProperties);
+            TestOrderType(expected);
+
+            var actual = DeserializeOrder<LimitOrder>(JsonConvert.SerializeObject(expected));
+            Assert.AreEqual(expectedType, actual.TimeInForce.GetType());
+        }
+
         [Test]
         public void DeserializesOrderGoodTilDateTimeInForce()
         {

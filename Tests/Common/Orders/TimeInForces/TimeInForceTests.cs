@@ -231,6 +231,58 @@ namespace QuantConnect.Tests.Common.Orders.TimeInForces
             Assert.IsTrue(order.TimeInForce.IsOrderExpired(security, order));
         }
 
+        // during the day, after the close, and over a weekend
+        [TestCase("2018-04-26 10:00", "2018-04-26")]
+        [TestCase("2018-04-26 17:00", "2018-04-27")]
+        [TestCase("2018-04-26 21:00", "2018-04-27")]
+        [TestCase("2018-04-27 21:00", "2018-04-30")]
+        public void ImmediateTimeInForceExpiresAfterTheDayItCouldFill(string orderTime, string lastDate)
+        {
+            var orderUtcTime = Parse.DateTime(orderTime).ConvertToUtc(TimeZones.NewYork);
+            var last = Parse.DateTime(lastDate);
+
+            var security = new Equity(
+                MarketHoursDatabase.FromDataFolder().GetExchangeHours(Market.USA, Symbols.SPY, SecurityType.Equity),
+                new SubscriptionDataConfig(typeof(TradeBar), Symbols.SPY, Resolution.Minute, TimeZones.NewYork, TimeZones.NewYork, true, true, true),
+                new Cash(Currencies.USD, 0, 1m),
+                SymbolProperties.GetDefault(Currencies.USD),
+                ErrorCurrencyConverter.Instance,
+                RegisteredSecurityDataTypesProvider.Null
+            );
+            var localTimeKeeper = new LocalTimeKeeper(orderUtcTime, TimeZones.NewYork);
+            security.SetLocalTimeKeeper(localTimeKeeper);
+
+            foreach (var timeInForce in new[] { TimeInForce.ImmediateOrCancel, TimeInForce.FillOrKill })
+            {
+                var order = new LimitOrder(Symbols.SPY, 10, 100, orderUtcTime, "", new OrderProperties { TimeInForce = timeInForce });
+
+                // a daily bar can be emitted at midnight
+                foreach (var time in new[] { Parse.DateTime(orderTime), last.AddHours(23.9), last.AddDays(1) })
+                {
+                    localTimeKeeper.UpdateTime(time.ConvertToUtc(TimeZones.NewYork));
+                    Assert.IsFalse(timeInForce.IsOrderExpired(security, order), $"{time}");
+                }
+
+                localTimeKeeper.UpdateTime(last.AddDays(1).AddMinutes(1).ConvertToUtc(TimeZones.NewYork));
+                Assert.IsTrue(timeInForce.IsOrderExpired(security, order));
+            }
+        }
+
+        [Test]
+        public void ImmediateTimeInForceExpiresTheNextDayIfTheMarketNeverCloses()
+        {
+            var time = new DateTime(2018, 4, 25, 10, 0, 0);
+            var security = new Security(Symbols.BTCUSD, SecurityExchangeHours.AlwaysOpen(TimeZones.Utc), new Cash(Currencies.USD, 0, 1m),
+                SymbolProperties.GetDefault(Currencies.USD), ErrorCurrencyConverter.Instance, RegisteredSecurityDataTypesProvider.Null, new SecurityCache());
+            var localTimeKeeper = new LocalTimeKeeper(time, TimeZones.Utc);
+            security.SetLocalTimeKeeper(localTimeKeeper);
+            var order = new LimitOrder(Symbols.BTCUSD, 10, 100, time, "", new OrderProperties { TimeInForce = TimeInForce.ImmediateOrCancel });
+
+            Assert.IsFalse(order.TimeInForce.IsOrderExpired(security, order));
+            localTimeKeeper.UpdateTime(time.Date.AddDays(1).AddMinutes(1));
+            Assert.IsTrue(order.TimeInForce.IsOrderExpired(security, order));
+        }
+
         [Test]
         public void DayTimeInForceForexOrderBefore5PMExpiresAt5PM()
         {

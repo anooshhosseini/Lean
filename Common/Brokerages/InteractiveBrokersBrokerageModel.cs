@@ -69,7 +69,9 @@ namespace QuantConnect.Brokerages
             typeof(DayTimeInForce),
             typeof(GoodTilDateTimeInForce),
             typeof(OnOpenTimeInForce),
-            typeof(OnCloseTimeInForce)
+            typeof(OnCloseTimeInForce),
+            typeof(ImmediateOrCancelTimeInForce),
+            typeof(FillOrKillTimeInForce)
         };
 
         /// <summary>
@@ -252,6 +254,29 @@ namespace QuantConnect.Brokerages
                     Messages.InteractiveBrokersBrokerageModel.UnsupportedAuctionOrder(order));
 
                 return false;
+            }
+
+            if (order.TimeInForce is ImmediateOrCancelTimeInForce)
+            {
+                // IB accepts immediate or cancel orders outside regular trading hours, but with warning 2109: it ignores that setting for them
+                var outsideRegularTradingHours = order.Properties is InteractiveBrokersOrderProperties { OutsideRegularTradingHours: true };
+                if (order.Type != OrderType.Limit || security.Type != SecurityType.Equity || security.Symbol.ID.Market != Market.USA || order.Contingency != null
+                    || outsideRegularTradingHours)
+                {
+                    message = new BrokerageMessageEvent(BrokerageMessageType.Warning, "NotSupported",
+                        Messages.InteractiveBrokersBrokerageModel.UnsupportedImmediateOrder(order, outsideRegularTradingHours));
+
+                    return false;
+                }
+
+                // rejected here instead of leaving it waiting at IB until the market opens
+                if (!security.Exchange.ExchangeOpen)
+                {
+                    message = new BrokerageMessageEvent(BrokerageMessageType.Warning, "NotSupported",
+                        Messages.InteractiveBrokersBrokerageModel.ImmediateOrderWhileClosed(order));
+
+                    return false;
+                }
             }
 
             if (order.Properties is InteractiveBrokersOrderProperties { MidPrice: true } midPrice

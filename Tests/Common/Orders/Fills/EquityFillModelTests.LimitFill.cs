@@ -14,6 +14,7 @@
 */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using NUnit.Framework;
@@ -23,6 +24,7 @@ using QuantConnect.Indicators;
 using QuantConnect.Orders;
 using QuantConnect.Orders.Fills;
 using QuantConnect.Orders.Slippage;
+using QuantConnect.Securities;
 using QuantConnect.Securities.Equity;
 using QuantConnect.Tests.Common.Data;
 
@@ -293,6 +295,193 @@ namespace QuantConnect.Tests.Common.Orders.Fills
 
             Assert.AreEqual(shouldFill ? OrderStatus.Filled : OrderStatus.Submitted, result.Status);
             Assert.AreEqual(shouldFill ? 100 : 0, result.FillPrice);
+        }
+
+        // the bar closes with a bid of 99.9 and an ask of 100.1. The limit price itself is good enough, there's no queue to wait in
+        [TestCase(10, 105, 100.1)]
+        [TestCase(10, 100.1, 100.1)]
+        [TestCase(10, 100.09, 0)]
+        [TestCase(-10, 95, 99.9)]
+        [TestCase(-10, 99.9, 99.9)]
+        [TestCase(-10, 99.91, 0)]
+        public void ImmediateOrderFillsWhereAMarketOrderWouldOrIsCanceled(int quantity, decimal limitPrice, decimal expectedPrice)
+        {
+            var time = new DateTime(2015, 6, 5, 11, 0, 0);
+            foreach (var model in new FillModel[] { new EquityFillModel(), new ImmediateFillModel() })
+            {
+                foreach (var timeInForce in new[] { TimeInForce.ImmediateOrCancel, TimeInForce.FillOrKill })
+                {
+                    var (_, fill) = ImmediateSetup(model, timeInForce, quantity, limitPrice, time);
+
+                    // at the very moment it's sent
+                    var result = fill(time, 99.9m).Single();
+
+                    Assert.AreEqual(expectedPrice == 0 ? OrderStatus.Canceled : OrderStatus.Filled, result.Status, $"{model.GetType().Name} {timeInForce}");
+                    Assert.AreEqual(expectedPrice, result.FillPrice);
+                    Assert.AreEqual(expectedPrice == 0 ? 0 : quantity, result.FillQuantity);
+                    Assert.AreEqual(OrderType.Limit, result.OrderType);
+                    if (expectedPrice == 0)
+                    {
+                        StringAssert.Contains(timeInForce == TimeInForce.FillOrKill ? "fill or kill" : "immediate or cancel", result.Message);
+                    }
+                }
+            }
+        }
+
+        // the ask is 100.1 and the slippage 0.1: with it the price is 100.2
+        [TestCase(100.19, false)]
+        [TestCase(100.2, true)]
+        public void ImmediateOrderPriceIncludesSlippage(decimal limitPrice, bool shouldFill)
+        {
+            var time = new DateTime(2015, 6, 5, 11, 0, 0);
+            var (equity, fill) = ImmediateSetup(new EquityFillModel(), TimeInForce.ImmediateOrCancel, 10, limitPrice, time);
+            equity.SlippageModel = new TestSlippageModel();
+
+            var result = fill(time, 99.9m).Single();
+
+            Assert.AreEqual(shouldFill ? OrderStatus.Filled : OrderStatus.Canceled, result.Status);
+            Assert.AreEqual(shouldFill ? 100.2m : 0, result.FillPrice);
+        }
+
+        [Test]
+        public void ImmediateOrderWithAPartialFill()
+        {
+            var time = new DateTime(2015, 6, 5, 11, 0, 0);
+
+            var (_, fill) = ImmediateSetup(new PartialMarketFillModel(), TimeInForce.ImmediateOrCancel, 10, 105, time);
+            var events = fill(time, 99.9m);
+            Assert.AreEqual(2, events.Count);
+            Assert.AreEqual(OrderStatus.PartiallyFilled, events[0].Status);
+            Assert.AreEqual(4, events[0].FillQuantity);
+            Assert.AreEqual(100.1m, events[0].FillPrice);
+            Assert.AreEqual(OrderStatus.Canceled, events[1].Status);
+            Assert.AreEqual(0, events[1].FillQuantity);
+            StringAssert.Contains("4 of 10", events[1].Message);
+
+            // all or nothing
+            (_, fill) = ImmediateSetup(new PartialMarketFillModel(), TimeInForce.FillOrKill, 10, 105, time);
+            var canceled = fill(time, 99.9m).Single();
+            Assert.AreEqual(OrderStatus.Canceled, canceled.Status);
+            Assert.AreEqual(0, canceled.FillQuantity);
+        }
+
+        // like market orders, also if the order asks for more: IB ignores that setting for them
+        [TestCase("08:00", true, false)]
+        [TestCase("08:00", false, false)]
+        [TestCase("17:00", true, false)]
+        [TestCase("11:00", true, true)]
+        [TestCase("11:00", false, true)]
+        public void ImmediateOrderOnlyWorksInRegularHours(string timeOfDay, bool outsideRegularTradingHours, bool shouldFill)
+        {
+            var time = new DateTime(2015, 6, 5).Add(TimeSpan.Parse(timeOfDay, CultureInfo.InvariantCulture));
+            var (_, fill) = ImmediateSetup(new EquityFillModel(), TimeInForce.ImmediateOrCancel, 10, 105, time, outsideRegularTradingHours);
+
+            var result = fill(time, 99.9m).Single();
+
+            Assert.AreEqual(shouldFill ? OrderStatus.Filled : OrderStatus.Submitted, result.Status);
+            Assert.AreEqual(shouldFill ? 100.1m : 0, result.FillPrice);
+        }
+
+        [Test]
+        public void ImmediateOrderIsDecidedByTheFirstPriceItGets()
+        {
+            var time = new DateTime(2015, 6, 5, 11, 0, 0);
+            foreach (var (nextBid, expectedStatus) in new[] { (100.9m, OrderStatus.Filled), (104.9m, OrderStatus.Canceled) })
+            {
+                // the last price is five minutes old, a market order would wait for the next one
+                var (_, fill) = ImmediateSetup(new EquityFillModel(), TimeInForce.ImmediateOrCancel, 10, 105, time.AddMinutes(5));
+                Assert.AreEqual(OrderStatus.Submitted, fill(time, 99.9m, time.AddMinutes(5)).Single().Status);
+
+                var result = fill(time.AddMinutes(6), nextBid).Single();
+                Assert.AreEqual(expectedStatus, result.Status);
+                Assert.AreEqual(expectedStatus == OrderStatus.Filled ? nextBid + 0.2m : 0, result.FillPrice);
+            }
+        }
+
+        [TestCase(100.1, true)]
+        [TestCase(100.09, false)]
+        public void ImmediateOrderFillsWithTicks(decimal limitPrice, bool shouldFill)
+        {
+            var config = CreateTickConfig(Symbols.SPY);
+            var equity = CreateEquity(config);
+            var time = new DateTime(2015, 6, 5, 11, 0, 0);
+            TimeKeeper.SetUtcDateTime(time.ConvertToUtc(TimeZones.NewYork));
+            equity.Update(new[] { new Tick(time, Symbols.SPY, 99.9m, 100.1m) }, typeof(Tick), false);
+            var order = new LimitOrder(Symbols.SPY, 10, limitPrice, time.ConvertToUtc(TimeZones.NewYork), "", new OrderProperties { TimeInForce = TimeInForce.FillOrKill })
+                { Id = 7, Status = OrderStatus.Submitted };
+
+            var result = new EquityFillModel().Fill(new FillModelParameters(equity, order, new MockSubscriptionDataConfigProvider(config), Time.OneHour, null)).Single();
+
+            Assert.AreEqual(shouldFill ? OrderStatus.Filled : OrderStatus.Canceled, result.Status);
+            Assert.AreEqual(shouldFill ? 100.1m : 0, result.FillPrice);
+        }
+
+        // it takes the quote, not the trade that came after it
+        [TestCase(10, 100.1)]
+        [TestCase(-10, 99.9)]
+        public void ImmediateOrderFillsAtTheQuoteAfterATrade(int quantity, decimal expectedPrice)
+        {
+            var time = new DateTime(2015, 6, 5, 11, 0, 0);
+            var (equity, configProvider, order) = ImmediateSetupCore(CreateTickConfig(Symbols.SPY, extendedHours: true), TimeInForce.ImmediateOrCancel, quantity,
+                quantity > 0 ? 105 : 95, time, false);
+            TimeKeeper.SetUtcDateTime(time.ConvertToUtc(TimeZones.NewYork));
+            equity.Update(new[] { new Tick(time.AddSeconds(-2), Symbols.SPY, 99.9m, 100.1m), new Tick(time.AddSeconds(-1), Symbols.SPY, "", "", 1, 100.04m) }, typeof(Tick), false);
+
+            var result = new EquityFillModel().Fill(new FillModelParameters(equity, order, configProvider, Time.OneHour, null)).Single();
+
+            Assert.AreEqual(OrderStatus.Filled, result.Status);
+            Assert.AreEqual(expectedPrice, result.FillPrice);
+        }
+
+        /// <returns>The equity, and a function that sends it the minute quote bar which ends at the given time, by its closing bid, and returns what
+        /// happens to the order then, or at a later time</returns>
+        private (Equity Equity, ImmediateFill Fill) ImmediateSetup(FillModel model, TimeInForce timeInForce, int quantity, decimal limitPrice, DateTime orderTime,
+            bool outsideRegularTradingHours = false)
+        {
+            var config = CreateTradeBarConfig(Symbols.SPY);
+            var (equity, configProvider, order) = ImmediateSetupCore(config, timeInForce, quantity, limitPrice, orderTime, outsideRegularTradingHours);
+            configProvider.SubscriptionDataConfigs.Add(new SubscriptionDataConfig(config, typeof(QuoteBar)));
+
+            return (equity, (barEnd, bid, now) =>
+            {
+                TimeKeeper.SetUtcDateTime((now ?? barEnd).ConvertToUtc(TimeZones.NewYork));
+                var barTime = barEnd.AddMinutes(-1);
+                // the trades and the other quotes of the bar don't matter
+                equity.SetMarketPrice(new TradeBar(barTime, Symbols.SPY, 100, 200, 1, 150, 100, Time.OneMinute));
+                equity.SetMarketPrice(new QuoteBar(barTime, Symbols.SPY, new Bar(150, 200, 1, bid), 1, new Bar(160, 200, 1, bid + 0.2m), 1, Time.OneMinute));
+                return model.Fill(new FillModelParameters(equity, order, configProvider, Time.OneMinute, null)).ToList();
+            });
+        }
+
+        private (Equity Equity, MockSubscriptionDataConfigProvider ConfigProvider, LimitOrder Order) ImmediateSetupCore(SubscriptionDataConfig config, TimeInForce timeInForce,
+            int quantity, decimal limitPrice, DateTime orderTime, bool outsideRegularTradingHours)
+        {
+            // with the extended hours
+            var exchangeHours = MarketHoursDatabase.FromDataFolder().GetExchangeHours(Market.USA, Symbols.SPY, SecurityType.Equity);
+            var equity = new Equity(exchangeHours, config, new Cash(Currencies.USD, 0, 1m), SymbolProperties.GetDefault(Currencies.USD),
+                ErrorCurrencyConverter.Instance, RegisteredSecurityDataTypesProvider.Null, Exchange.ARCA);
+            equity.SetLocalTimeKeeper(TimeKeeper.GetLocalTimeKeeper(TimeZones.NewYork));
+            var order = new LimitOrder(Symbols.SPY, quantity, limitPrice, orderTime.ConvertToUtc(TimeZones.NewYork), "",
+                new InteractiveBrokersOrderProperties { TimeInForce = timeInForce, OutsideRegularTradingHours = outsideRegularTradingHours }) { Id = 7, Status = OrderStatus.Submitted };
+            return (equity, new MockSubscriptionDataConfigProvider(config), order);
+        }
+
+        private delegate List<OrderEvent> ImmediateFill(DateTime barEnd, decimal bid, DateTime? now = null);
+
+        private class PartialMarketFillModel : EquityFillModel
+        {
+            public override OrderEvent MarketFill(Security asset, MarketOrder order)
+            {
+                var fill = base.MarketFill(asset, order);
+                fill.FillQuantity = 4;
+                fill.Status = OrderStatus.PartiallyFilled;
+                return fill;
+            }
+        }
+
+        private class TestSlippageModel : ISlippageModel
+        {
+            public decimal GetSlippageApproximation(Security asset, Order order) => 0.1m;
         }
 
         private static LimitOrder CreateMidPriceOrder(int quantity, decimal limitPrice, DateTime orderTime)
