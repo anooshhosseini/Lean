@@ -328,6 +328,66 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         }
 
         [Test]
+        public void TrailingStopLimitStaysTriggeredAfterAnUpdate()
+        {
+            var transactionHandler = new BacktestingTransactionHandler();
+            using var brokerage = new BacktestingBrokerage(_algorithm);
+            transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
+            _algorithm.Transactions.SetOrderProcessor(transactionHandler);
+
+            try
+            {
+                _algorithm.SetBrokerageModel(BrokerageName.InteractiveBrokersBrokerage);
+                var time = new DateTime(2026, 12, 18, 11, 0, 0);
+                _algorithm.SetDateTime(time.ConvertToUtc(TimeZones.NewYork));
+                var security = _algorithm.AddEquity("SPY");
+                security.SetMarketPrice(new TradeBar(time.AddMinutes(-1), security.Symbol, 100, 100, 100, 100, 100, Time.OneMinute));
+
+                void NextBar(decimal high, decimal low, decimal close)
+                {
+                    security.SetMarketPrice(new TradeBar(time, security.Symbol, close, high, low, close, 100, Time.OneMinute));
+                    time = time.AddMinutes(1);
+                    _algorithm.SetDateTime(time.ConvertToUtc(TimeZones.NewYork));
+                    // before and after the algorithm gets the data
+                    transactionHandler.ProcessSynchronousEvents();
+                    transactionHandler.ProcessSynchronousEvents();
+                }
+
+                var ticket = _algorithm.TrailingStopOrder(security.Symbol, -10, 5, false,
+                    orderProperties: new InteractiveBrokersOrderProperties { TrailingStopLimitOffset = 0.5m });
+                TrailingStopOrder GetOrder() => (TrailingStopOrder)transactionHandler.GetOrderById(ticket.OrderId);
+                Assert.AreEqual(95m, GetOrder().StopPrice, ticket.SubmitRequest.Response.ErrorMessage);
+
+                // the low can be from before the stop moved above it
+                NextBar(102, 96, 101);
+                Assert.AreEqual(97m, GetOrder().StopPrice);
+                Assert.IsFalse(GetOrder().StopTriggered);
+
+                // through the limit of 96.5 too
+                NextBar(98, 90, 91);
+                Assert.IsTrue(GetOrder().StopTriggered);
+                Assert.AreEqual(time.ConvertToUtc(TimeZones.NewYork), GetOrder().StopTriggeredTime);
+                Assert.AreEqual(OrderStatus.Submitted, ticket.Status);
+
+                // the brokerage gets a new copy of the order: it must not start trailing again
+                Assert.IsTrue(ticket.UpdateQuantity(-5).IsSuccess);
+                NextBar(92, 90, 91);
+                Assert.AreEqual(-5, GetOrder().Quantity);
+                Assert.IsTrue(GetOrder().StopTriggered);
+                Assert.AreEqual(97m, GetOrder().StopPrice);
+
+                NextBar(99, 91, 98);
+                Assert.AreEqual(OrderStatus.Filled, ticket.Status);
+                Assert.AreEqual(-5, ticket.QuantityFilled);
+                Assert.AreEqual(98m, ticket.AverageFillPrice);
+            }
+            finally
+            {
+                transactionHandler.Exit();
+            }
+        }
+
+        [Test]
         public void ProcessesOrdersInLivePaperTrading()
         {
             //Initializes the transaction handler

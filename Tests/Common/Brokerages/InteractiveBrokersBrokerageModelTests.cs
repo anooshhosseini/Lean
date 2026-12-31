@@ -260,6 +260,46 @@ namespace QuantConnect.Tests.Common.Brokerages
             Assert.IsTrue(_interactiveBrokersBrokerageModel.CanSubmitOrder(security, CreateOrder(false), out message), message?.Message);
         }
 
+        [TestCase(SecurityType.Equity, OrderType.TrailingStop, 95, false, 0.25, false, true)]
+        [TestCase(SecurityType.Equity, OrderType.TrailingStop, 95, false, 0, false, true)]
+        [TestCase(SecurityType.Equity, OrderType.TrailingStop, 95, false, -0.25, false, false)]
+        // IB doesn't document these
+        [TestCase(SecurityType.Equity, OrderType.TrailingStop, 95, true, 0.25, false, false)]
+        [TestCase(SecurityType.Equity, OrderType.TrailingStop, 95, false, 0.25, true, false)]
+        // held until its parent fills
+        [TestCase(SecurityType.Equity, OrderType.TrailingStop, 0, false, 0.25, false, false)]
+        [TestCase(SecurityType.Equity, OrderType.StopMarket, 95, false, 0.25, false, false)]
+        [TestCase(SecurityType.Equity, OrderType.Limit, 95, false, 0.25, false, false)]
+        [TestCase(SecurityType.Option, OrderType.TrailingStop, 95, false, 0.25, false, false)]
+        [TestCase(SecurityType.Future, OrderType.TrailingStop, 95, false, 0.25, false, false)]
+        public void TrailingStopLimitIsForUsEquityTrailingStopOrders(SecurityType securityType, OrderType orderType, decimal price, bool trailingAsPercentage,
+            decimal limitOffset, bool outsideRegularTradingHours, bool shouldSubmit)
+        {
+            var security = new AlgorithmStub().AddSecurity(securityType, securityType == SecurityType.Future ? "ES" : "SPY");
+            var time = new DateTime(2026, 12, 18, 11, 0, 0).ConvertToUtc(TimeZones.NewYork);
+            security.SetLocalTimeKeeper(new LocalTimeKeeper(time, TimeZones.NewYork));
+
+            foreach (var offset in new decimal?[] { limitOffset, null })
+            {
+                var properties = new InteractiveBrokersOrderProperties { TrailingStopLimitOffset = offset, OutsideRegularTradingHours = outsideRegularTradingHours };
+                Order order = orderType switch
+                {
+                    OrderType.TrailingStop => new TrailingStopOrder(security.Symbol, -1, price, 0.05m, trailingAsPercentage, time, properties: properties),
+                    OrderType.Limit => new LimitOrder(security.Symbol, -1, price, time, properties: properties),
+                    _ => new StopMarketOrder(security.Symbol, -1, price, time, properties: properties)
+                };
+
+                // without the offset all of them are allowed
+                var expected = shouldSubmit || !offset.HasValue;
+                Assert.AreEqual(expected, _interactiveBrokersBrokerageModel.CanSubmitOrder(security, order, out var message), message?.Message);
+                Assert.AreEqual(expected, message == null);
+                if (!expected)
+                {
+                    StringAssert.StartsWith("Orders with TrailingStopLimitOffset have to be TrailingStop orders for US equities", message.Message);
+                }
+            }
+        }
+
         [TestCase(SecurityType.Equity, OrderType.Limit, "11:00", false, "", true)]
         [TestCase(SecurityType.Equity, OrderType.Limit, "09:30", false, "", true)]
         [TestCase(SecurityType.Equity, OrderType.Limit, "15:59:59", false, "", true)]

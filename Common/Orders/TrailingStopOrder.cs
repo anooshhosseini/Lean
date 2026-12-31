@@ -37,6 +37,19 @@ namespace QuantConnect.Orders
         public bool TrailingAsPercentage { get; internal set; }
 
         /// <summary>
+        /// Whether the stop of an order with <see cref="InteractiveBrokersOrderProperties.TrailingStopLimitOffset"/> was reached: it's a limit
+        /// order since then, and its stop price doesn't move anymore. Always false for other trailing stop orders, which fill right away
+        /// </summary>
+        [JsonProperty(PropertyName = "stopTriggered", DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool StopTriggered { get; internal set; }
+
+        /// <summary>
+        /// Time in UTC at which the stop was triggered, the end time of the data that triggered it, if any
+        /// </summary>
+        [JsonProperty(PropertyName = "stopTriggeredTime", NullValueHandling = NullValueHandling.Ignore)]
+        public DateTime? StopTriggeredTime { get; internal set; }
+
+        /// <summary>
         /// StopLimit Order Type
         /// </summary>
         public override OrderType Type
@@ -132,7 +145,9 @@ namespace QuantConnect.Orders
             {
                 StopPrice = StopPrice,
                 TrailingAmount = TrailingAmount,
-                TrailingAsPercentage = TrailingAsPercentage
+                TrailingAsPercentage = TrailingAsPercentage,
+                StopTriggered = StopTriggered,
+                StopTriggeredTime = StopTriggeredTime
             };
             CopyTo(order);
             return order;

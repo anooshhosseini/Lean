@@ -82,6 +82,16 @@ namespace QuantConnect.Orders
         public bool MidPrice { get; set; }
 
         /// <summary>
+        /// Set it to send a trailing stop order as an IB trailing stop limit order: once the stop is reached it becomes a limit order, instead of a
+        /// market one, with the limit price this far below the stop price for a sell, above it for a buy. Null for a normal trailing stop order
+        /// </summary>
+        /// <remarks>
+        /// Only for US equities during regular trading hours, with a trailing amount which isn't a percentage. If the price moves through
+        /// the limit price too, the order can stay open without filling: a larger offset makes that less likely, at a worse price.
+        /// </remarks>
+        public decimal? TrailingStopLimitOffset { get; set; }
+
+        /// <summary>
         /// Returns a new instance clone of this object
         /// </summary>
         public override IOrderProperties Clone()

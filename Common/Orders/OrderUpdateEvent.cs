@@ -34,12 +34,12 @@ namespace QuantConnect.Orders
         public decimal TrailingStopPrice { get; set; }
 
         /// <summary>
-        /// Flag indicating whether stop has been triggered for a <see cref="StopLimitOrder"/>
+        /// Flag indicating whether stop has been triggered for a <see cref="StopLimitOrder"/>, or for a <see cref="TrailingStopOrder"/> with a limit
         /// </summary>
         public bool StopTriggered { get; set; }
 
         /// <summary>
-        /// Time in UTC at which the stop was triggered for a <see cref="StopLimitOrder"/>, if any
+        /// Time in UTC at which the stop was triggered for a <see cref="StopLimitOrder"/> or a <see cref="TrailingStopOrder"/>, if any
         /// </summary>
         public DateTime? StopTriggeredTime { get; set; }
 

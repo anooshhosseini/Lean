@@ -555,6 +555,17 @@ namespace QuantConnect
             }
 
             /// <summary>
+            /// Returns a string message saying the given order can't be an IB trailing stop limit order
+            /// </summary>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static string UnsupportedTrailingStopLimitOrder(Orders.Order order)
+            {
+                var properties = (Orders.InteractiveBrokersOrderProperties)order.Properties;
+                var trailingStop = order as Orders.TrailingStopOrder;
+                return Invariant($"Orders with {nameof(properties.TrailingStopLimitOffset)} have to be TrailingStop orders for US equities with a stop price, a trailing amount which is not a percentage and an offset of 0 or more, without {nameof(properties.OutsideRegularTradingHours)}, but got a {order.Type} order for {order.SecurityType} with stop price: {trailingStop?.StopPrice}, as percentage: {trailingStop?.TrailingAsPercentage}, offset: {properties.TrailingStopLimitOffset}, {nameof(properties.OutsideRegularTradingHours)}: {properties.OutsideRegularTradingHours}.");
+            }
+
+            /// <summary>
             /// Returns a string message saying the given order can't be an immediate or cancel or a fill or kill one
             /// </summary>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]

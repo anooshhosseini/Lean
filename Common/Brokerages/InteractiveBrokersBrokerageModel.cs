@@ -279,6 +279,17 @@ namespace QuantConnect.Brokerages
                 }
             }
 
+            // a held contingent order has no stop price until it's released: IB doesn't document what it does with a limit offset then
+            if (order.Properties is InteractiveBrokersOrderProperties { TrailingStopLimitOffset: not null } trailingStopLimit
+                && (order is not TrailingStopOrder { TrailingAsPercentage: false, StopPrice: > 0 } || trailingStopLimit.TrailingStopLimitOffset < 0
+                || security.Type != SecurityType.Equity || security.Symbol.ID.Market != Market.USA || trailingStopLimit.OutsideRegularTradingHours))
+            {
+                message = new BrokerageMessageEvent(BrokerageMessageType.Warning, "NotSupported",
+                    Messages.InteractiveBrokersBrokerageModel.UnsupportedTrailingStopLimitOrder(order));
+
+                return false;
+            }
+
             if (order.Properties is InteractiveBrokersOrderProperties { MidPrice: true } midPrice
                 && (order.Type != OrderType.Limit || security.Type != SecurityType.Equity || security.Symbol.ID.Market != Market.USA
                 || order.TimeInForce is not (DayTimeInForce or GoodTilCanceledTimeInForce)

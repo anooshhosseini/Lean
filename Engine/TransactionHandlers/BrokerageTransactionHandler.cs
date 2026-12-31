@@ -1579,9 +1579,15 @@ namespace QuantConnect.Lean.Engine.TransactionHandlers
             switch (order.Type)
             {
                 case OrderType.TrailingStop:
+                    var trailingStopOrder = (TrailingStopOrder)order;
                     if (!isContingencyUpdate || e.TrailingStopPrice != 0)
                     {
-                        ((TrailingStopOrder)order).StopPrice = e.TrailingStopPrice;
+                        trailingStopOrder.StopPrice = e.TrailingStopPrice;
+                    }
+                    if (e.StopTriggered)
+                    {
+                        trailingStopOrder.StopTriggered = true;
+                        trailingStopOrder.StopTriggeredTime = e.StopTriggeredTime;
                     }
                     break;
 

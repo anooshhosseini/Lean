@@ -472,7 +472,14 @@ namespace QuantConnect.Brokerages.Backtesting
             switch (order.Type)
             {
                 case OrderType.TrailingStop:
-                    OnOrderUpdated(new OrderUpdateEvent { OrderId = order.Id, TrailingStopPrice = ((TrailingStopOrder)order).StopPrice });
+                    var trailingStopOrder = (TrailingStopOrder)order;
+                    OnOrderUpdated(new OrderUpdateEvent
+                    {
+                        OrderId = order.Id,
+                        TrailingStopPrice = trailingStopOrder.StopPrice,
+                        StopTriggered = trailingStopOrder.StopTriggered,
+                        StopTriggeredTime = trailingStopOrder.StopTriggeredTime
+                    });
                     break;
 
                 case OrderType.StopLimit:

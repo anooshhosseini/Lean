@@ -191,6 +191,16 @@ namespace QuantConnect.Tests.Common.Orders
             Assert.AreEqual(expected.StopPrice, actual.StopPrice);
             Assert.AreEqual(expected.TrailingAmount, actual.TrailingAmount);
             Assert.AreEqual(expected.TrailingAsPercentage, actual.TrailingAsPercentage);
+            Assert.IsFalse(actual.StopTriggered);
+            Assert.IsNull(actual.StopTriggeredTime);
+            // normal trailing stop orders are written like before
+            StringAssert.DoesNotContain("riggered", JsonConvert.SerializeObject(expected));
+
+            expected.StopTriggered = true;
+            expected.StopTriggeredTime = new DateTime(2015, 11, 23, 17, 16, 0);
+            actual = TestOrderType(expected);
+            Assert.IsTrue(actual.StopTriggered);
+            Assert.AreEqual(expected.StopTriggeredTime, actual.StopTriggeredTime);
         }
 
         [TestCase(Symbols.SymbolsKey.SPY)]

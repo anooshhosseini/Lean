@@ -98,6 +98,9 @@ namespace QuantConnect.Orders.Fills
                         ? PythonWrapper.StopMarketFill(parameters.Security, parameters.Order as StopMarketOrder)
                         : StopMarketFill(parameters.Security, parameters.Order as StopMarketOrder));
                     break;
+                case OrderType.TrailingStop when parameters.Order.Properties is InteractiveBrokersOrderProperties { TrailingStopLimitOffset: not null } properties:
+                    orderEvents.Add(TrailingStopLimitFill(parameters.Security, parameters.Order as TrailingStopOrder, properties.TrailingStopLimitOffset.Value));
+                    break;
                 case OrderType.TrailingStop:
                     orderEvents.Add(PythonWrapper != null
                         ? PythonWrapper.TrailingStopFill(parameters.Security, parameters.Order as TrailingStopOrder)
@@ -471,12 +474,103 @@ namespace QuantConnect.Orders.Fills
             //          placing the stop price above the low price, it will not trigger a fill.
             //  - Buy: if high > stop price, order is filled. If we were to update the stop price before and it is moved towards the low price
             //         placing the stop price below the high price, it will not trigger a fill.
-            if (fill.Status != OrderStatus.Filled &&
-                TrailingStopOrder.TryUpdateStopPrice(order.Direction == OrderDirection.Sell ? prices.High : prices.Low, order.StopPrice,
-                    order.TrailingAmount, order.TrailingAsPercentage, order.Direction, out var updatedStopPrice))
+            if (fill.Status != OrderStatus.Filled)
+            {
+                UpdateTrailingStopPrice(order, prices);
+            }
+
+            return fill;
+        }
+
+        /// <summary>
+        /// Moves the stop price of the order along with the best price of the bar, if that brings it closer to the market
+        /// </summary>
+        /// <returns>True if the stop price moved</returns>
+        private bool UpdateTrailingStopPrice(TrailingStopOrder order, Prices prices)
+        {
+            if (TrailingStopOrder.TryUpdateStopPrice(order.Direction == OrderDirection.Sell ? prices.High : prices.Low, order.StopPrice,
+                order.TrailingAmount, order.TrailingAsPercentage, order.Direction, out var updatedStopPrice))
             {
                 order.StopPrice = updatedStopPrice;
                 Parameters.OnOrderUpdated(order);
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// The UTC time since when the order works as it is now: neither the order nor its last update could take part in what was already under way
+        /// </summary>
+        private static DateTime GetLastWorkingTime(Order order)
+        {
+            var workingTime = order.GetWorkingTime();
+            return order.LastUpdateTime > workingTime ? order.LastUpdateTime.Value : workingTime;
+        }
+
+        /// <summary>
+        /// Trailing stop limit fill model: a <see cref="TrailingStopOrder"/> with <see cref="InteractiveBrokersOrderProperties.TrailingStopLimitOffset"/>.
+        /// The stop trails and triggers like in <see cref="TrailingStopFill"/>, but a bar that moves it can't trigger it too. From then on it's a limit order, which fills like the one of a
+        /// <see cref="StopLimitFill"/>: at a price seen after the stop was reached, and never worse than the limit
+        /// </summary>
+        /// <param name="asset">Asset we're trading with this order</param>
+        /// <param name="order">Order to be filled</param>
+        /// <param name="limitOffset">The distance from the stop price to the limit price: below it for a sell, above it for a buy</param>
+        /// <returns>Order fill information detailing the average price and quantity filled.</returns>
+        protected virtual OrderEvent TrailingStopLimitFill(Security asset, TrailingStopOrder order, decimal limitOffset)
+        {
+            var fill = new OrderEvent(order, asset.LocalTime.ConvertToUtc(asset.Exchange.TimeZone), OrderFee.Zero);
+            if (order.Status == OrderStatus.Canceled) return fill;
+
+            // make sure the exchange is open/normal market hours before filling
+            if (!IsExchangeOpen(asset, false)) return fill;
+
+            var prices = GetPricesCheckingPythonWrapper(asset, order.Direction);
+            var pricesEndTime = prices.EndTime.ConvertToUtc(asset.Exchange.TimeZone);
+
+            // do not use stale data, nor the pre-market bar that ends at the open
+            if (pricesEndTime <= GetLastWorkingTime(order) || !asset.Exchange.IsOpenDuringBar(prices.Time, prices.EndTime, false)) return fill;
+
+            var isSell = order.Direction == OrderDirection.Sell;
+            if (!order.StopTriggered)
+            {
+                if (isSell ? prices.Low > order.StopPrice : prices.High < order.StopPrice)
+                {
+                    if (UpdateTrailingStopPrice(order, prices))
+                    {
+                        // fill models get each bar more than once: the rest of this one can be from before the stop price moved
+                        order.LastUpdateTime = pricesEndTime;
+                    }
+                    return fill;
+                }
+
+                order.StopTriggered = true;
+                order.StopTriggeredTime = pricesEndTime;
+                Parameters.OnOrderUpdated(order);
+            }
+
+            var limitPrice = isSell ? order.StopPrice - limitOffset : order.StopPrice + limitOffset;
+            if (IsEntirelyAfterStopTriggered(asset, order.StopTriggeredTime, prices))
+            {
+                // the whole bar is after the stop triggered, so it's a resting limit order sent at that time
+                var limitOrder = new LimitOrder(order.Symbol, order.Quantity, limitPrice, order.StopTriggeredTime.Value, order.Tag, order.Properties)
+                {
+                    Id = order.Id,
+                    Status = order.Status,
+                    PriceCurrency = order.PriceCurrency
+                };
+                var limitFill = PythonWrapper != null ? PythonWrapper.LimitFill(asset, limitOrder) : LimitFill(asset, limitOrder);
+                fill.Status = limitFill.Status;
+                fill.FillPrice = limitFill.FillPrice;
+                fill.FillQuantity = limitFill.FillQuantity;
+                fill.Message = limitFill.Message;
+            }
+            // the low and the high could be from before the stop triggered, the close can't
+            else if (isSell ? prices.Current > limitPrice : prices.Current < limitPrice)
+            {
+                fill.Status = OrderStatus.Filled;
+                fill.FillPrice = isSell ? Math.Max(prices.Low, limitPrice) : Math.Min(prices.High, limitPrice);
+                // assume the order completely filled
+                fill.FillQuantity = order.Quantity;
             }
 
             return fill;
@@ -587,11 +681,16 @@ namespace QuantConnect.Orders.Fills
         /// <remarks>Data at the exact trigger time, like ticks sharing the trigger tick time stamp, is not considered to be after it</remarks>
         protected static bool IsEntirelyAfterStopTriggered(Security asset, StopLimitOrder order, Prices prices)
         {
-            if (!order.StopTriggeredTime.HasValue)
+            return IsEntirelyAfterStopTriggered(asset, order.StopTriggeredTime, prices);
+        }
+
+        private static bool IsEntirelyAfterStopTriggered(Security asset, DateTime? triggeredTime, Prices prices)
+        {
+            if (!triggeredTime.HasValue)
             {
                 return false;
             }
-            var stopTriggeredTime = order.StopTriggeredTime.Value;
+            var stopTriggeredTime = triggeredTime.Value;
             return prices.Time.ConvertToUtc(asset.Exchange.TimeZone) >= stopTriggeredTime
                 && prices.EndTime.ConvertToUtc(asset.Exchange.TimeZone) > stopTriggeredTime;
         }
@@ -902,14 +1001,7 @@ namespace QuantConnect.Orders.Fills
             var fill = new OrderEvent(order, asset.LocalTime.ConvertToUtc(asset.Exchange.TimeZone), OrderFee.Zero);
             if (order.Status == OrderStatus.Canceled) return fill;
 
-            // neither the order nor its last update could take part in what was already under way
-            var workingTime = order.GetWorkingTime();
-            if (order.LastUpdateTime > workingTime)
-            {
-                workingTime = order.LastUpdateTime.Value;
-            }
-
-            if (!TryGetMidpointMarket(asset, workingTime.ConvertFromUtc(asset.Exchange.TimeZone), out var midpoint, out var low, out var high))
+            if (!TryGetMidpointMarket(asset, GetLastWorkingTime(order).ConvertFromUtc(asset.Exchange.TimeZone), out var midpoint, out var low, out var high))
             {
                 return fill;
             }
