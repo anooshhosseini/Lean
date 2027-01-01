@@ -260,6 +260,75 @@ namespace QuantConnect.Tests.Common.Brokerages
             Assert.IsTrue(_interactiveBrokersBrokerageModel.CanSubmitOrder(security, CreateOrder(false), out message), message?.Message);
         }
 
+        [TestCase(SecurityType.Equity, OrderType.StopMarket, "Day", false, null, true)]
+        [TestCase(SecurityType.Equity, OrderType.StopMarket, "GoodTilCanceled", false, null, true)]
+        // IB doesn't document these
+        [TestCase(SecurityType.Equity, OrderType.StopMarket, "GoodTilDate", false, null, false)]
+        [TestCase(SecurityType.Equity, OrderType.StopMarket, "Day", true, null, false)]
+        [TestCase(SecurityType.Equity, OrderType.StopMarket, "OnOpen", false, null, false)]
+        [TestCase(SecurityType.Equity, OrderType.StopMarket, "ImmediateOrCancel", false, null, false)]
+        [TestCase(SecurityType.Equity, OrderType.StopMarket, "Day", false, "Adaptive", false)]
+        [TestCase(SecurityType.Equity, OrderType.Limit, "Day", false, null, false)]
+        [TestCase(SecurityType.Equity, OrderType.Market, "Day", false, null, false)]
+        [TestCase(SecurityType.Equity, OrderType.TrailingStop, "Day", false, null, false)]
+        [TestCase(SecurityType.Option, OrderType.StopMarket, "Day", false, null, false)]
+        [TestCase(SecurityType.Future, OrderType.StopMarket, "Day", false, null, false)]
+        public void MarketIfTouchedIsForUsEquityStopMarketOrders(SecurityType securityType, OrderType orderType, string timeInForce, bool outsideRegularTradingHours,
+            string algoStrategy, bool shouldSubmit)
+        {
+            var security = new AlgorithmStub().AddSecurity(securityType, securityType == SecurityType.Future ? "ES" : "SPY");
+            var time = new DateTime(2026, 12, 18, 11, 0, 0).ConvertToUtc(TimeZones.NewYork);
+            security.SetLocalTimeKeeper(new LocalTimeKeeper(time, TimeZones.NewYork));
+            var properties = new InteractiveBrokersOrderProperties
+            {
+                MarketIfTouched = true,
+                OutsideRegularTradingHours = outsideRegularTradingHours,
+                AlgoStrategy = algoStrategy,
+                TimeInForce = timeInForce switch
+                {
+                    "Day" => TimeInForce.Day,
+                    "GoodTilDate" => TimeInForce.GoodTilDate(new DateTime(2026, 12, 24)),
+                    "OnOpen" => TimeInForce.OnOpen,
+                    "ImmediateOrCancel" => TimeInForce.ImmediateOrCancel,
+                    _ => TimeInForce.GoodTilCanceled
+                }
+            };
+            Order order = orderType switch
+            {
+                OrderType.Limit => new LimitOrder(security.Symbol, 1, 95, time, properties: properties),
+                OrderType.Market => new MarketOrder(security.Symbol, 1, time, properties: properties),
+                OrderType.TrailingStop => new TrailingStopOrder(security.Symbol, 1, 95, 5, false, time, properties: properties),
+                _ => new StopMarketOrder(security.Symbol, 1, 95, time, properties: properties)
+            };
+
+            Assert.AreEqual(shouldSubmit, _interactiveBrokersBrokerageModel.CanSubmitOrder(security, order, out var message), message?.Message);
+            Assert.AreEqual(shouldSubmit, message == null);
+        }
+
+        [Test]
+        public void MarketIfTouchedIsNotForBrackets()
+        {
+            var algorithm = new AlgorithmStub();
+            var security = algorithm.AddEquity("SPY");
+            var time = new DateTime(2026, 12, 18, 11, 0, 0).ConvertToUtc(TimeZones.NewYork);
+            security.SetLocalTimeKeeper(new LocalTimeKeeper(time, TimeZones.NewYork));
+
+            foreach (var isMarketIfTouched in new[] { true, false })
+            {
+                var entry = new SubmitOrderRequest(OrderType.StopMarket, SecurityType.Equity, security.Symbol, 1, 95, 0, time, "",
+                    new InteractiveBrokersOrderProperties { MarketIfTouched = isMarketIfTouched });
+                entry.Bracket(110, 90);
+                var order = Order.CreateOrder(entry);
+
+                Assert.IsNotNull(order.Contingency);
+                Assert.AreEqual(!isMarketIfTouched, _interactiveBrokersBrokerageModel.CanSubmitOrder(security, order, out var message), message?.Message);
+                if (isMarketIfTouched)
+                {
+                    StringAssert.StartsWith("IB market if touched orders have to be StopMarket orders", message.Message);
+                }
+            }
+        }
+
         [TestCase(SecurityType.Equity, OrderType.TrailingStop, 95, false, 0.25, false, true)]
         [TestCase(SecurityType.Equity, OrderType.TrailingStop, 95, false, 0, false, true)]
         [TestCase(SecurityType.Equity, OrderType.TrailingStop, 95, false, -0.25, false, false)]

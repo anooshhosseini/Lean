@@ -93,6 +93,9 @@ namespace QuantConnect.Orders.Fills
                         ? PythonWrapper.LimitIfTouchedFill(parameters.Security, parameters.Order as LimitIfTouchedOrder)
                         : LimitIfTouchedFill(parameters.Security, parameters.Order as LimitIfTouchedOrder));
                     break;
+                case OrderType.StopMarket when parameters.Order.Properties is InteractiveBrokersOrderProperties { MarketIfTouched: true }:
+                    orderEvents.Add(MarketIfTouchedFill(parameters.Security, parameters.Order as StopMarketOrder));
+                    break;
                 case OrderType.StopMarket:
                     orderEvents.Add(PythonWrapper != null
                         ? PythonWrapper.StopMarketFill(parameters.Security, parameters.Order as StopMarketOrder)
@@ -1059,6 +1062,55 @@ namespace QuantConnect.Orders.Fills
             low = tradeBar.Low;
             high = tradeBar.High;
             return true;
+        }
+
+        /// <summary>
+        /// IB market if touched fill model: a <see cref="StopMarketOrder"/> with <see cref="InteractiveBrokersOrderProperties.MarketIfTouched"/>.
+        /// The first trade in regular trading hours at the trigger price, or beyond it, makes it a market order. That trade can be at the near side
+        /// of the market, so the order pays the whole spread from there, and the slippage
+        /// </summary>
+        /// <param name="asset">Asset we're trading with this order</param>
+        /// <param name="order">Order to be filled</param>
+        /// <returns>Order fill information detailing the average price and quantity filled.</returns>
+        protected virtual OrderEvent MarketIfTouchedFill(Security asset, StopMarketOrder order)
+        {
+            var fill = new OrderEvent(order, asset.LocalTime.ConvertToUtc(asset.Exchange.TimeZone), OrderFee.Zero);
+            if (order.Status == OrderStatus.Canceled) return fill;
+
+            var isBuy = order.Direction == OrderDirection.Buy;
+            bool IsTouched(decimal price) => isBuy ? price <= order.StopPrice : price >= order.StopPrice;
+
+            var hours = asset.Exchange.Hours;
+            var since = GetLastWorkingTime(order).ConvertFromUtc(asset.Exchange.TimeZone);
+            decimal touchPrice;
+            var ticks = asset.Cache.GetAll<Tick>().ToList();
+            if (ticks.Count > 0)
+            {
+                var trade = ticks.FirstOrDefault(x => x.TickType == TickType.Trade && x.Time > since && hours.IsOpen(x.Time, false) && IsTouched(x.Price));
+                if (trade == null) return fill;
+                touchPrice = trade.Price;
+            }
+            else
+            {
+                var tradeBar = asset.Cache.GetData<TradeBar>();
+                // a filled forward bar has no trades
+                if (tradeBar == null || tradeBar.IsFillForward || tradeBar.Time < since || !hours.IsOpen(tradeBar.Time, tradeBar.EndTime, false)
+                    || !IsTouched(isBuy ? tradeBar.Low : tradeBar.High))
+                {
+                    return fill;
+                }
+                // the price can already be beyond the trigger price when the bar opens
+                touchPrice = IsTouched(tradeBar.Open) ? tradeBar.Open : order.StopPrice;
+            }
+
+            var spread = asset.BidPrice > 0 && asset.AskPrice > asset.BidPrice ? asset.AskPrice - asset.BidPrice : 0;
+            var cost = spread + asset.SlippageModel.GetSlippageApproximation(asset, order);
+
+            fill.Status = OrderStatus.Filled;
+            fill.FillPrice = isBuy ? touchPrice + cost : touchPrice - cost;
+            // assume the order completely filled
+            fill.FillQuantity = order.Quantity;
+            return fill;
         }
 
         /// <summary>

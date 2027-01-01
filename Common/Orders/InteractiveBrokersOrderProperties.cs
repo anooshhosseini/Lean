@@ -92,6 +92,16 @@ namespace QuantConnect.Orders
         public decimal? TrailingStopLimitOffset { get; set; }
 
         /// <summary>
+        /// Set to true to send a stop market order as an IB market if touched order. Its stop price is the trigger price, but on the other side of
+        /// the market: a buy triggers when the price falls to it, and a sell when the price rises to it. Then it's a market order
+        /// </summary>
+        /// <remarks>
+        /// Only for US equities during regular trading hours, with a <see cref="TimeInForce.Day"/> or <see cref="TimeInForce.GoodTilCanceled"/>
+        /// time in force, and not as part of contingent orders. The trigger price doesn't limit the price of the fill.
+        /// </remarks>
+        public bool MarketIfTouched { get; set; }
+
+        /// <summary>
         /// Returns a new instance clone of this object
         /// </summary>
         public override IOrderProperties Clone()

@@ -555,6 +555,16 @@ namespace QuantConnect
             }
 
             /// <summary>
+            /// Returns a string message saying the given order can't be an IB market if touched order
+            /// </summary>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static string UnsupportedMarketIfTouchedOrder(Orders.Order order)
+            {
+                var properties = (Orders.InteractiveBrokersOrderProperties)order.Properties;
+                return Invariant($"IB market if touched orders have to be StopMarket orders for US equities with a Day or GoodTilCanceled time in force, which are not part of a contingent order, without {nameof(properties.OutsideRegularTradingHours)}, but got a {order.Type} order for {order.SecurityType} with {order.TimeInForce.GetType().Name}, contingent: {order.Contingency != null}, {nameof(properties.OutsideRegularTradingHours)}: {properties.OutsideRegularTradingHours}.");
+            }
+
+            /// <summary>
             /// Returns a string message saying the given order can't be an IB trailing stop limit order
             /// </summary>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]

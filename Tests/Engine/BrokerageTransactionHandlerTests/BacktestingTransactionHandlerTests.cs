@@ -328,6 +328,55 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         }
 
         [Test]
+        public void MarketIfTouchedWaitsForItsPrice()
+        {
+            var transactionHandler = new BacktestingTransactionHandler();
+            using var brokerage = new BacktestingBrokerage(_algorithm);
+            transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
+            _algorithm.Transactions.SetOrderProcessor(transactionHandler);
+
+            try
+            {
+                _algorithm.SetBrokerageModel(BrokerageName.InteractiveBrokersBrokerage);
+                var time = new DateTime(2026, 12, 18, 11, 0, 0);
+                _algorithm.SetDateTime(time.ConvertToUtc(TimeZones.NewYork));
+                var security = _algorithm.AddEquity("SPY");
+                security.SetMarketPrice(new TradeBar(time.AddMinutes(-1), security.Symbol, 100, 100, 100, 100, 100, Time.OneMinute));
+
+                void NextBar(decimal open, decimal low)
+                {
+                    security.SetMarketPrice(new TradeBar(time, security.Symbol, open, open, low, low, 100, Time.OneMinute));
+                    time = time.AddMinutes(1);
+                    _algorithm.SetDateTime(time.ConvertToUtc(TimeZones.NewYork));
+                    transactionHandler.ProcessSynchronousEvents();
+                    transactionHandler.ProcessSynchronousEvents();
+                }
+
+                var ticket = _algorithm.StopMarketOrder(security.Symbol, 10, 95, orderProperties: new InteractiveBrokersOrderProperties { MarketIfTouched = true });
+                var stopTicket = _algorithm.StopMarketOrder(security.Symbol, 10, 95, orderProperties: new InteractiveBrokersOrderProperties());
+
+                // a stop order to buy is already triggered above its price
+                NextBar(100, 96);
+                Assert.AreEqual(OrderStatus.Filled, stopTicket.Status);
+                Assert.AreEqual(OrderStatus.Submitted, ticket.Status, ticket.SubmitRequest.Response.ErrorMessage);
+
+                // the new trigger price can't be touched by the bar which came before it
+                Assert.IsTrue(ticket.UpdateStopPrice(97).IsSuccess);
+                transactionHandler.ProcessSynchronousEvents();
+                Assert.AreEqual(OrderStatus.UpdateSubmitted, ticket.Status);
+
+                NextBar(98, 96.5m);
+                Assert.AreEqual(OrderStatus.Filled, ticket.Status);
+                Assert.AreEqual(97m, ticket.AverageFillPrice);
+                Assert.AreEqual(10, ticket.QuantityFilled);
+            }
+            finally
+            {
+                transactionHandler.Exit();
+            }
+        }
+
+        [Test]
         public void TrailingStopLimitStaysTriggeredAfterAnUpdate()
         {
             var transactionHandler = new BacktestingTransactionHandler();

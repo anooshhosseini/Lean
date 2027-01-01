@@ -290,6 +290,18 @@ namespace QuantConnect.Brokerages
                 return false;
             }
 
+            // not for contingent orders: a bracket's stop loss takes the properties of its entry, and would sell right away as a market if touched order
+            if (order.Properties is InteractiveBrokersOrderProperties { MarketIfTouched: true } marketIfTouched
+                && (order.Type != OrderType.StopMarket || security.Type != SecurityType.Equity || security.Symbol.ID.Market != Market.USA
+                || order.TimeInForce is not (DayTimeInForce or GoodTilCanceledTimeInForce)
+                || marketIfTouched.OutsideRegularTradingHours || order.Contingency != null))
+            {
+                message = new BrokerageMessageEvent(BrokerageMessageType.Warning, "NotSupported",
+                    Messages.InteractiveBrokersBrokerageModel.UnsupportedMarketIfTouchedOrder(order));
+
+                return false;
+            }
+
             if (order.Properties is InteractiveBrokersOrderProperties { MidPrice: true } midPrice
                 && (order.Type != OrderType.Limit || security.Type != SecurityType.Equity || security.Symbol.ID.Market != Market.USA
                 || order.TimeInForce is not (DayTimeInForce or GoodTilCanceledTimeInForce)
